@@ -1,0 +1,489 @@
+"""SOCKS5 (RFC 1928) with username/password authentication (RFC 1929) as sans-IO state machines.
+
+Both machines work on byte lists (list[int]). Feed received bytes with receive(); send whatever
+take_output() returns. Neither touches a socket.
+"""
+
+from url import parse_ipv4, parse_ipv6, serialize_ipv6
+
+WAITING: int = 0
+DONE: int = 1
+FAILED: int = 2
+APPROVAL: int = 3
+
+CMD_CONNECT: int = 1
+CMD_BIND: int = 2
+CMD_UDP_ASSOCIATE: int = 3
+
+METHOD_NONE: int = 0
+METHOD_PASSWORD: int = 2
+METHOD_UNACCEPTABLE: int = 255
+
+REP_SUCCEEDED: int = 0
+REP_GENERAL_FAILURE: int = 1
+REP_NOT_ALLOWED: int = 2
+REP_NETWORK_UNREACHABLE: int = 3
+REP_HOST_UNREACHABLE: int = 4
+REP_CONNECTION_REFUSED: int = 5
+REP_TTL_EXPIRED: int = 6
+REP_COMMAND_NOT_SUPPORTED: int = 7
+REP_ADDRESS_TYPE_NOT_SUPPORTED: int = 8
+
+
+def reply_message(code: int) -> str:
+    """Text for a SOCKS5 reply code."""
+    if code == 0:
+        return "succeeded"
+    if code == 1:
+        return "general SOCKS server failure"
+    if code == 2:
+        return "connection not allowed by ruleset"
+    if code == 3:
+        return "network unreachable"
+    if code == 4:
+        return "host unreachable"
+    if code == 5:
+        return "connection refused"
+    if code == 6:
+        return "TTL expired"
+    if code == 7:
+        return "command not supported"
+    if code == 8:
+        return "address type not supported"
+    return "unassigned reply code " + str(code)
+
+
+def _utf8(text: str) -> list[int]:
+    out: list[int] = []
+    for ch in text:
+        cp: int = ord(ch)
+        if cp < 128:
+            out.append(cp)
+        elif cp < 2048:
+            out.append(192 | (cp >> 6))
+            out.append(128 | (cp & 63))
+        elif cp < 65536:
+            out.append(224 | (cp >> 12))
+            out.append(128 | ((cp >> 6) & 63))
+            out.append(128 | (cp & 63))
+        else:
+            out.append(240 | (cp >> 18))
+            out.append(128 | ((cp >> 12) & 63))
+            out.append(128 | ((cp >> 6) & 63))
+            out.append(128 | (cp & 63))
+    return out
+
+
+def _from_utf8(data: list[int], start: int, end: int) -> str:
+    out: str = ""
+    i: int = start
+    while i < end:
+        b: int = data[i]
+        if b < 128:
+            out += chr(b)
+            i += 1
+        elif b >= 194 and b <= 223 and i + 1 < end:
+            out += chr(((b & 31) << 6) | (data[i + 1] & 63))
+            i += 2
+        elif b >= 224 and b <= 239 and i + 2 < end:
+            out += chr(((b & 15) << 12) | ((data[i + 1] & 63) << 6) | (data[i + 2] & 63))
+            i += 3
+        elif b >= 240 and b <= 244 and i + 3 < end:
+            out += chr(((b & 7) << 18) | ((data[i + 1] & 63) << 12) | ((data[i + 2] & 63) << 6) | (data[i + 3] & 63))
+            i += 4
+        else:
+            out += chr(65533)
+            i += 1
+    return out
+
+
+def encode_address(host: str, port: int) -> list[int]:
+    """ATYP, address and port bytes of a target (IPv4, IPv6 or domain name). [] if the host is too long."""
+    out: list[int] = []
+    h: str = host
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:len(h) - 1]
+    if h.find(":") >= 0:
+        pieces: list[int] = parse_ipv6(h)
+        if len(pieces) != 8:
+            return []
+        out.append(4)
+        for p in pieces:
+            out.append(p >> 8)
+            out.append(p & 255)
+    else:
+        octets: list[int] = parse_ipv4(h)
+        dotted: bool = len(octets) == 4 and h.count(".") == 3
+        if dotted:
+            out.append(1)
+            for o in octets:
+                out.append(o)
+        else:
+            raw: list[int] = _utf8(host)
+            if len(raw) == 0 or len(raw) > 255:
+                return []
+            out.append(3)
+            out.append(len(raw))
+            for b in raw:
+                out.append(b)
+    out.append(port >> 8)
+    out.append(port & 255)
+    return out
+
+
+class Socks5Client:
+    """Client side of a SOCKS5 handshake.
+
+    Construct, send take_output(), call receive() with what the proxy answers, and repeat
+    until state is DONE or FAILED. After DONE, leftover holds bytes that followed the reply
+    (already tunnelled data) and bound_host, bound_port and reply_code describe the reply.
+    """
+    state: int
+    error: str
+    phase: int
+    out: list[int]
+    inbuf: list[int]
+    host: str
+    port: int
+    command: int
+    username: str
+    password: str
+    reply_code: int
+    bound_host: str
+    bound_port: int
+    leftover: list[int]
+
+    def __init__(self, host: str, port: int, username: str = "", password: str = "", command: int = 1) -> None:
+        """Start a handshake to reach host:port. Credentials are offered when username is not empty."""
+        self.state = WAITING
+        self.error = ""
+        self.phase = 0
+        self.out = []
+        self.inbuf = []
+        self.host = host
+        self.port = port
+        self.command = command
+        self.username = username
+        self.password = password
+        self.reply_code = -1
+        self.bound_host = ""
+        self.bound_port = 0
+        self.leftover = []
+        user_bytes: list[int] = _utf8(username)
+        pass_bytes: list[int] = _utf8(password)
+        if len(user_bytes) > 255 or len(pass_bytes) > 255:
+            self._fail("username or password longer than 255 bytes")
+            return
+        if len(encode_address(host, port)) == 0:
+            self._fail("invalid target host")
+            return
+        self.out.append(5)
+        if username != "":
+            self.out.append(2)
+            self.out.append(0)
+            self.out.append(2)
+        else:
+            self.out.append(1)
+            self.out.append(0)
+
+    def _fail(self, why: str) -> None:
+        self.state = FAILED
+        self.error = why
+
+    def take_output(self) -> list[int]:
+        """Bytes to send to the proxy; clears the buffer."""
+        copy: list[int] = []
+        for b in self.out:
+            copy.append(b)
+        self.out = []
+        return copy
+
+    def _send_request(self) -> None:
+        self.out.append(5)
+        self.out.append(self.command)
+        self.out.append(0)
+        addr: list[int] = encode_address(self.host, self.port)
+        for b in addr:
+            self.out.append(b)
+        self.phase = 2
+
+    def receive(self, data: list[int]) -> None:
+        """Feed bytes received from the proxy."""
+        if self.state != WAITING:
+            for b in data:
+                self.leftover.append(b)
+            return
+        for b2 in data:
+            self.inbuf.append(b2)
+        progress: bool = True
+        while progress and self.state == WAITING:
+            progress = self._step()
+
+    def _drop(self, n: int) -> None:
+        self.inbuf = self.inbuf[n:]
+
+    def _step(self) -> bool:
+        n: int = len(self.inbuf)
+        if self.phase == 0:
+            if n < 2:
+                return False
+            if self.inbuf[0] != 5:
+                self._fail("bad SOCKS version in method selection")
+                return False
+            method: int = self.inbuf[1]
+            self._drop(2)
+            if method == 0:
+                self._send_request()
+            elif method == 2:
+                if self.username == "":
+                    self._fail("proxy requires username and password")
+                    return False
+                self.out.append(1)
+                user_bytes: list[int] = _utf8(self.username)
+                pass_bytes: list[int] = _utf8(self.password)
+                self.out.append(len(user_bytes))
+                for b in user_bytes:
+                    self.out.append(b)
+                self.out.append(len(pass_bytes))
+                for b2 in pass_bytes:
+                    self.out.append(b2)
+                self.phase = 1
+            elif method == 255:
+                self._fail("no acceptable authentication method")
+                return False
+            else:
+                self._fail("unsupported authentication method " + str(method))
+                return False
+            return True
+        if self.phase == 1:
+            if n < 2:
+                return False
+            if self.inbuf[0] != 1 or self.inbuf[1] != 0:
+                self._fail("username/password authentication failed")
+                return False
+            self._drop(2)
+            self._send_request()
+            return True
+        if n < 4:
+            return False
+        if self.inbuf[0] != 5:
+            self._fail("bad SOCKS version in reply")
+            return False
+        atyp: int = self.inbuf[3]
+        total: int = 0
+        if atyp == 1:
+            total = 10
+        elif atyp == 4:
+            total = 22
+        elif atyp == 3:
+            if n < 5:
+                return False
+            total = 7 + self.inbuf[4]
+        else:
+            self._fail("unknown address type in reply")
+            return False
+        if n < total:
+            return False
+        rep: int = self.inbuf[1]
+        self.reply_code = rep
+        if rep != 0:
+            self._fail("SOCKS5 request failed: " + reply_message(rep))
+            return False
+        if atyp == 1:
+            self.bound_host = str(self.inbuf[4]) + "." + str(self.inbuf[5]) + "." + str(self.inbuf[6]) + "." + str(self.inbuf[7])
+        elif atyp == 4:
+            pieces: list[int] = []
+            for i in range(8):
+                pieces.append(self.inbuf[4 + 2 * i] * 256 + self.inbuf[5 + 2 * i])
+            self.bound_host = serialize_ipv6(pieces)
+        else:
+            self.bound_host = _from_utf8(self.inbuf, 5, 5 + self.inbuf[4])
+        self.bound_port = self.inbuf[total - 2] * 256 + self.inbuf[total - 1]
+        self.leftover = self.inbuf[total:]
+        self.inbuf = []
+        self.state = DONE
+        return False
+
+
+class Socks5Server:
+    """Server side of a SOCKS5 handshake.
+
+    Pass users (name to password) to require username/password; leave it empty to accept
+    anonymous clients. When state becomes APPROVAL, command, host and port hold the request:
+    call accept() or reject(), then send take_output(). After accept(), state is DONE and
+    leftover holds bytes the client sent early.
+    """
+    state: int
+    error: str
+    phase: int
+    out: list[int]
+    inbuf: list[int]
+    users: dict[str, str]
+    require_auth: bool
+    username: str
+    command: int
+    host: str
+    port: int
+    atyp: int
+    leftover: list[int]
+
+    def __init__(self, users: dict[str, str]) -> None:
+        """Create a server; a non-empty users map turns authentication on."""
+        self.state = WAITING
+        self.error = ""
+        self.phase = 0
+        self.out = []
+        self.inbuf = []
+        self.users = users
+        self.require_auth = len(users) > 0
+        self.username = ""
+        self.command = 0
+        self.host = ""
+        self.port = 0
+        self.atyp = 0
+        self.leftover = []
+
+    def _fail(self, why: str) -> None:
+        self.state = FAILED
+        self.error = why
+
+    def take_output(self) -> list[int]:
+        """Bytes to send to the client; clears the buffer."""
+        copy: list[int] = []
+        for b in self.out:
+            copy.append(b)
+        self.out = []
+        return copy
+
+    def receive(self, data: list[int]) -> None:
+        """Feed bytes received from the client."""
+        if self.state == DONE:
+            for b in data:
+                self.leftover.append(b)
+            return
+        if self.state != WAITING:
+            return
+        for b2 in data:
+            self.inbuf.append(b2)
+        progress: bool = True
+        while progress and self.state == WAITING:
+            progress = self._step()
+
+    def _step(self) -> bool:
+        n: int = len(self.inbuf)
+        if self.phase == 0:
+            if n < 2:
+                return False
+            if self.inbuf[0] != 5:
+                self._fail("bad SOCKS version")
+                return False
+            count: int = self.inbuf[1]
+            if n < 2 + count:
+                return False
+            chosen: int = 255
+            want: int = 0
+            if self.require_auth:
+                want = 2
+            for i in range(count):
+                if self.inbuf[2 + i] == want:
+                    chosen = want
+            self.inbuf = self.inbuf[2 + count:]
+            self.out.append(5)
+            self.out.append(chosen)
+            if chosen == 255:
+                self._fail("no acceptable authentication method")
+                return False
+            if chosen == 2:
+                self.phase = 1
+            else:
+                self.phase = 2
+            return True
+        if self.phase == 1:
+            if n < 2:
+                return False
+            if self.inbuf[0] != 1:
+                self._fail("bad authentication version")
+                return False
+            ulen: int = self.inbuf[1]
+            if n < 2 + ulen + 1:
+                return False
+            plen: int = self.inbuf[2 + ulen]
+            if n < 3 + ulen + plen:
+                return False
+            user: str = _from_utf8(self.inbuf, 2, 2 + ulen)
+            pw: str = _from_utf8(self.inbuf, 3 + ulen, 3 + ulen + plen)
+            self.inbuf = self.inbuf[3 + ulen + plen:]
+            good: bool = user in self.users and self.users[user] == pw
+            self.out.append(1)
+            if good:
+                self.out.append(0)
+                self.username = user
+                self.phase = 2
+                return True
+            self.out.append(1)
+            self._fail("authentication failed")
+            return False
+        if n < 5:
+            return False
+        if self.inbuf[0] != 5:
+            self._fail("bad SOCKS version in request")
+            return False
+        atyp: int = self.inbuf[3]
+        total: int = 0
+        if atyp == 1:
+            total = 10
+        elif atyp == 4:
+            total = 22
+        elif atyp == 3:
+            total = 7 + self.inbuf[4]
+        else:
+            self.out.append(5)
+            self.out.append(8)
+            self.out.append(0)
+            self.out.append(1)
+            for i in range(6):
+                self.out.append(0)
+            self._fail("unknown address type")
+            return False
+        if n < total:
+            return False
+        self.command = self.inbuf[1]
+        self.atyp = atyp
+        if atyp == 1:
+            self.host = str(self.inbuf[4]) + "." + str(self.inbuf[5]) + "." + str(self.inbuf[6]) + "." + str(self.inbuf[7])
+        elif atyp == 4:
+            pieces: list[int] = []
+            for k in range(8):
+                pieces.append(self.inbuf[4 + 2 * k] * 256 + self.inbuf[5 + 2 * k])
+            self.host = serialize_ipv6(pieces)
+        else:
+            self.host = _from_utf8(self.inbuf, 5, 5 + self.inbuf[4])
+        self.port = self.inbuf[total - 2] * 256 + self.inbuf[total - 1]
+        self.leftover = self.inbuf[total:]
+        self.inbuf = []
+        self.state = APPROVAL
+        return False
+
+    def _reply(self, code: int, bound_host: str, bound_port: int) -> None:
+        self.out.append(5)
+        self.out.append(code)
+        self.out.append(0)
+        addr: list[int] = encode_address(bound_host, bound_port)
+        if len(addr) == 0:
+            addr = encode_address("0.0.0.0", 0)
+        for b in addr:
+            self.out.append(b)
+
+    def accept(self, bound_host: str = "0.0.0.0", bound_port: int = 0) -> None:
+        """Answer "succeeded" and finish the handshake."""
+        if self.state != APPROVAL:
+            return
+        self._reply(0, bound_host, bound_port)
+        self.state = DONE
+
+    def reject(self, code: int) -> None:
+        """Answer with a failure reply code (REP_*) and fail the handshake."""
+        if self.state != APPROVAL:
+            return
+        self._reply(code, "0.0.0.0", 0)
+        self._fail("request rejected: " + reply_message(code))

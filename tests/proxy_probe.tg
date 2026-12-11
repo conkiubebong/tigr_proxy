@@ -1,0 +1,208 @@
+import fs
+from proxy import DONE, FAILED, APPROVAL, WAITING, HttpConnectClient, Socks5Client, Socks5Server, base64_decode, base64_encode, build_connect_request, connect_response, parse_connect_request, reply_message
+
+# Run from the repository root with tigr-url and tigr-http on the path:
+#   daomai run --strict --path . --path <tigr-url> --path <tigr-http> tests/proxy_probe.tg
+#   - Go golang.org/x/net/proxy SOCKS5 client bytes (tests/data/go_socks5.tsv)
+#   - Go net/http CONNECT request bytes (tests/data/go_connect.tsv)
+
+
+def hexs(data: list[int]) -> str:
+    digits: str = "0123456789abcdef"
+    out: str = ""
+    for b in data:
+        out += digits[b >> 4] + digits[b & 15]
+    return out
+
+
+def from_hex(text: str) -> list[int]:
+    out: list[int] = []
+    digits: str = "0123456789abcdef"
+    i: int = 0
+    while i + 1 < len(text):
+        out.append(digits.find(text[i]) * 16 + digits.find(text[i + 1]))
+        i += 2
+    return out
+
+
+def test_socks5_go_golden() -> None:
+    scen_text: str = fs.read_text("tests/data/socks5_scenarios.tsv")
+    gold_text: str = fs.read_text("tests/data/go_socks5.tsv")
+    scen: list[str] = scen_text.split("\n")
+    gold: list[str] = gold_text.split("\n")
+    count: int = 0
+    idx: int = 0
+    for line in scen:
+        if line == "":
+            continue
+        f: list[str] = line.split("\t")
+        g: list[str] = gold[idx].split("\t")
+        idx += 1
+        client: Socks5Client = Socks5Client(f[1], int(f[2]), f[3], f[4])
+        method: int = int(f[5])
+        auth_status: int = int(f[6])
+        rep: int = int(f[7])
+        greet: list[int] = client.take_output()
+        assert hexs(greet) == g[1]
+        client.receive([5, method])
+        auth_hex: str = ""
+        req_hex: str = ""
+        sent: list[int] = client.take_output()
+        if method == 2:
+            auth_hex = hexs(sent)
+            client.receive([1, auth_status])
+            sent = client.take_output()
+        if len(sent) > 0:
+            req_hex = hexs(sent)
+        if method != 255 and (method == 0 or auth_status == 0):
+            if client.state == WAITING:
+                client.receive([5, rep, 0, 1, 127, 0, 0, 1, 31, 144])
+        result: str = "OK" if client.state == DONE else "ERR"
+        if auth_hex != g[2] or req_hex != g[3] or result != g[4]:
+            print("SOCKS5 DIFF", f[0], "auth", auth_hex, g[2], "req", req_hex, g[3], result, g[4], client.error)
+            assert False
+        count += 1
+    print("PASS Go x/net/proxy SOCKS5 client bytes and outcomes:", count, "scenarios")
+
+
+def test_socks5_loopback() -> None:
+    users: dict[str, str] = {"alice": "s3cret"}
+    chunks: list[int] = [1, 3, 64]
+    for chunk in chunks:
+        client: Socks5Client = Socks5Client("example.com", 443, "alice", "s3cret")
+        server: Socks5Server = Socks5Server(users)
+        to_server: list[int] = client.take_output()
+        for step in range(40):
+            if len(to_server) > 0:
+                piece: list[int] = to_server[:chunk]
+                to_server = to_server[chunk:]
+                server.receive(piece)
+            if server.state == APPROVAL:
+                assert server.command == 1 and server.host == "example.com" and server.port == 443 and server.username == "alice"
+                server.accept("192.0.2.1", 4000)
+            back: list[int] = server.take_output()
+            while len(back) > 0:
+                cp: list[int] = back[:chunk]
+                back = back[chunk:]
+                client.receive(cp)
+                more: list[int] = client.take_output()
+                for b in more:
+                    to_server.append(b)
+            if client.state != WAITING:
+                break
+        assert client.state == DONE and client.bound_host == "192.0.2.1" and client.bound_port == 4000
+    # Wrong password, anonymous refused, early tunnel data kept.
+    bad: Socks5Client = Socks5Client("example.com", 443, "alice", "nope")
+    srv: Socks5Server = Socks5Server(users)
+    srv.receive(bad.take_output())
+    bad.receive(srv.take_output())
+    srv.receive(bad.take_output())
+    bad.receive(srv.take_output())
+    assert bad.state == FAILED and srv.state == FAILED
+    anon: Socks5Client = Socks5Client("example.com", 443)
+    srv2: Socks5Server = Socks5Server(users)
+    srv2.receive(anon.take_output())
+    anon.receive(srv2.take_output())
+    assert anon.state == FAILED and srv2.state == FAILED
+    open_server: Socks5Server = Socks5Server({})
+    c3: Socks5Client = Socks5Client("2001:db8::1", 8080)
+    open_server.receive(c3.take_output())
+    c3.receive(open_server.take_output())
+    open_server.receive(c3.take_output())
+    assert open_server.state == APPROVAL and open_server.host == "2001:db8::1" and open_server.port == 8080
+    open_server.accept("::1", 1)
+    reply: list[int] = open_server.take_output()
+    reply.append(72)
+    reply.append(105)
+    c3.receive(reply)
+    assert c3.state == DONE and c3.bound_host == "::1" and len(c3.leftover) == 2 and c3.leftover[0] == 72 and c3.leftover[1] == 105
+    refuse: Socks5Server = Socks5Server({})
+    c4: Socks5Client = Socks5Client("10.0.0.1", 80)
+    refuse.receive(c4.take_output())
+    c4.receive(refuse.take_output())
+    refuse.receive(c4.take_output())
+    refuse.reject(5)
+    c4.receive(refuse.take_output())
+    assert c4.state == FAILED and c4.reply_code == 5 and c4.error == "SOCKS5 request failed: connection refused"
+    assert reply_message(8) == "address type not supported"
+    print("PASS SOCKS5 client against server with 1, 3 and 64 byte chunks, auth failures, IPv6, early data")
+
+
+def test_socks5_edges() -> None:
+    long_name: str = ""
+    for i in range(256):
+        long_name += "a"
+    assert Socks5Client(long_name, 80).state == FAILED
+    assert Socks5Client("example.com", 80, long_name, "x").state == FAILED
+    c: Socks5Client = Socks5Client("example.com", 80)
+    c.take_output()
+    c.receive([4, 0])
+    assert c.state == FAILED
+    d: Socks5Client = Socks5Client("example.com", 80)
+    d.take_output()
+    d.receive([5, 2])
+    assert d.state == FAILED and d.error == "proxy requires username and password"
+    e: Socks5Client = Socks5Client("example.com", 80)
+    e.take_output()
+    e.receive([5, 0])
+    e.take_output()
+    e.receive([5, 0, 0, 3, 3, 102, 111, 111, 0, 80])
+    assert e.state == DONE and e.bound_host == "foo" and e.bound_port == 80
+    print("PASS SOCKS5 limits and malformed input")
+
+
+def test_connect() -> None:
+    text: str = fs.read_text("tests/data/go_connect.tsv")
+    lines: list[str] = text.split("\n")
+    count: int = 0
+    for line in lines:
+        if line == "":
+            continue
+        f: list[str] = line.split("\t")
+        host: str = f[1]
+        port_at: int = host.rfind(":")
+        port: int = int(host[port_at + 1:])
+        name: str = host[:port_at]
+        got: list[int] = build_connect_request(name, port, f[2], f[3], "tigr")
+        assert hexs(got) == f[4]
+        count += 1
+    print("PASS Go net/http CONNECT request bytes:", count, "cases")
+    cl: HttpConnectClient = HttpConnectClient("example.com", 443, "alice", "s3cret", "tigr")
+    sent: list[int] = cl.take_output()
+    again: list[int] = cl.take_output()
+    assert len(sent) > 0 and len(again) == 0
+    head: str = "HTTP/1.1 200 Connection established\r\nServer: p\r\n\r\nSSH-2.0"
+    bytes_in: list[int] = []
+    for ch in head:
+        bytes_in.append(ord(ch))
+    for b in bytes_in:
+        cl.receive([b])
+    assert cl.state == DONE and cl.status == 200 and len(cl.leftover) == 7
+    denied: HttpConnectClient = HttpConnectClient("example.com", 443)
+    reply: list[int] = connect_response(407, "", "Basic realm=\"proxy\"")
+    denied.receive(reply)
+    assert denied.state == FAILED and denied.status == 407 and denied.proxy_authenticate == "Basic realm=\"proxy\""
+    bad: HttpConnectClient = HttpConnectClient("example.com", 443)
+    bad.receive(connect_response(502))
+    assert bad.state == FAILED and bad.status == 502
+    junk: HttpConnectClient = HttpConnectClient("example.com", 443)
+    junk.receive([1, 2, 3, 13, 10, 13, 10])
+    assert junk.state == FAILED
+    srv: list[int] = build_connect_request("host.example", 8443, "bob", "p@ss:word", "")
+    short: list[int] = srv[:10]
+    req = parse_connect_request(short)
+    assert not req.complete
+    req = parse_connect_request(srv)
+    assert req.ok and req.host == "host.example" and req.port == 8443 and req.username == "bob" and req.password == "p@ss:word" and req.consumed == len(srv)
+    v6 = parse_connect_request(build_connect_request("2001:db8::1", 443))
+    assert v6.ok and v6.host == "2001:db8::1" and not v6.has_credentials
+    sample: list[int] = [102, 111, 111, 98, 97]
+    decoded: list[int] = base64_decode("Zm9vYmE=")
+    assert base64_encode(sample) == "Zm9vYmE=" and len(decoded) == 5 and decoded[4] == 97
+    print("PASS HTTP CONNECT client and server sides")
+
+
+test_socks5_go_golden()
+test_socks5_loopback()
+test_socks5_edges()
+test_connect()

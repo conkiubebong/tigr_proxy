@@ -1,0 +1,284 @@
+"""HTTP CONNECT proxy handshake (RFC 9110 section 9.3.6) as sans-IO state machines.
+
+The HTTP head is read with the sans-IO parser of tigr-http; this module only builds the
+CONNECT request, interprets the status and handles Proxy-Authorization (Basic).
+"""
+
+from tigr_http.message import Limits
+from tigr_http.parser import COMPLETE, ERROR, Head, parse_request_head, parse_response_head
+
+from ._socks5 import DONE, FAILED, WAITING
+
+_B64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+
+def _utf8(text: str) -> list[int]:
+    out: list[int] = []
+    for ch in text:
+        cp: int = ord(ch)
+        if cp < 128:
+            out.append(cp)
+        elif cp < 2048:
+            out.append(192 | (cp >> 6))
+            out.append(128 | (cp & 63))
+        elif cp < 65536:
+            out.append(224 | (cp >> 12))
+            out.append(128 | ((cp >> 6) & 63))
+            out.append(128 | (cp & 63))
+        else:
+            out.append(240 | (cp >> 18))
+            out.append(128 | ((cp >> 12) & 63))
+            out.append(128 | ((cp >> 6) & 63))
+            out.append(128 | (cp & 63))
+    return out
+
+
+def _from_utf8(data: list[int]) -> str:
+    out: str = ""
+    i: int = 0
+    n: int = len(data)
+    while i < n:
+        b: int = data[i]
+        if b < 128:
+            out += chr(b)
+            i += 1
+        elif b >= 194 and b <= 223 and i + 1 < n:
+            out += chr(((b & 31) << 6) | (data[i + 1] & 63))
+            i += 2
+        elif b >= 224 and b <= 239 and i + 2 < n:
+            out += chr(((b & 15) << 12) | ((data[i + 1] & 63) << 6) | (data[i + 2] & 63))
+            i += 3
+        elif b >= 240 and b <= 244 and i + 3 < n:
+            out += chr(((b & 7) << 18) | ((data[i + 1] & 63) << 12) | ((data[i + 2] & 63) << 6) | (data[i + 3] & 63))
+            i += 4
+        else:
+            out += chr(65533)
+            i += 1
+    return out
+
+
+def base64_encode(data: list[int]) -> str:
+    """Standard Base64 with padding."""
+    out: str = ""
+    i: int = 0
+    n: int = len(data)
+    while i < n:
+        b0: int = data[i]
+        b1: int = data[i + 1] if i + 1 < n else 0
+        b2: int = data[i + 2] if i + 2 < n else 0
+        out += _B64[b0 >> 2] + _B64[((b0 & 3) << 4) | (b1 >> 4)]
+        out += _B64[((b1 & 15) << 2) | (b2 >> 6)] if i + 1 < n else "="
+        out += _B64[b2 & 63] if i + 2 < n else "="
+        i += 3
+    return out
+
+
+def base64_decode(text: str) -> list[int]:
+    """Decode standard Base64; return [] when the text is not valid."""
+    out: list[int] = []
+    acc: int = 0
+    bits: int = 0
+    seen_pad: bool = False
+    for ch in text:
+        if ch == "=":
+            seen_pad = True
+            continue
+        idx: int = _B64.find(ch)
+        if idx < 0 or seen_pad:
+            return []
+        acc = (acc << 6) | idx
+        bits += 6
+        if bits >= 8:
+            bits -= 8
+            out.append((acc >> bits) & 255)
+            acc = acc & ((1 << bits) - 1)
+    return out
+
+
+def basic_authorization(username: str, password: str) -> str:
+    """Value of a Basic Proxy-Authorization or Authorization header."""
+    return "Basic " + base64_encode(_utf8(username + ":" + password))
+
+
+def authority(host: str, port: int) -> str:
+    """host:port for a CONNECT target; IPv6 literals get brackets."""
+    h: str = host
+    if h.find(":") >= 0 and not h.startswith("["):
+        h = "[" + h + "]"
+    return h + ":" + str(port)
+
+
+def build_connect_request(host: str, port: int, username: str = "", password: str = "", user_agent: str = "", extra_headers: dict[str, str] = {}) -> list[int]:
+    """The CONNECT request bytes for host:port. Credentials add Proxy-Authorization (Basic)."""
+    target: str = authority(host, port)
+    text: str = "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n"
+    if user_agent != "":
+        text += "User-Agent: " + user_agent + "\r\n"
+    if username != "" or password != "":
+        text += "Proxy-Authorization: " + basic_authorization(username, password) + "\r\n"
+    for name in extra_headers:
+        text += name + ": " + extra_headers[name] + "\r\n"
+    text += "\r\n"
+    return _utf8(text)
+
+
+class HttpConnectClient:
+    """Client side of an HTTP CONNECT handshake.
+
+    take_output() gives the request; feed the proxy's answer to receive(). On DONE the tunnel
+    is open and leftover holds bytes that followed the response head. On FAILED, status says
+    what the proxy answered (407 comes with the Proxy-Authenticate challenge in
+    proxy_authenticate).
+    """
+    state: int
+    error: str
+    status: int
+    reason: str
+    proxy_authenticate: str
+    out: list[int]
+    inbuf: list[int]
+    leftover: list[int]
+    limits: Limits
+
+    def __init__(self, host: str, port: int, username: str = "", password: str = "", user_agent: str = "") -> None:
+        """Prepare the request for host:port."""
+        self.state = WAITING
+        self.error = ""
+        self.status = 0
+        self.reason = ""
+        self.proxy_authenticate = ""
+        self.out = build_connect_request(host, port, username, password, user_agent)
+        self.inbuf = []
+        self.leftover = []
+        self.limits = Limits(16384, 64)
+
+    def take_output(self) -> list[int]:
+        """Bytes to send to the proxy; clears the buffer."""
+        copy: list[int] = []
+        for b in self.out:
+            copy.append(b)
+        self.out = []
+        return copy
+
+    def receive(self, data: list[int]) -> None:
+        """Feed bytes received from the proxy."""
+        if self.state == DONE:
+            for b in data:
+                self.leftover.append(b)
+            return
+        if self.state != WAITING:
+            return
+        for b2 in data:
+            self.inbuf.append(b2)
+        head: Head = parse_response_head(self.inbuf, 0, self.limits)
+        if head.state == ERROR:
+            self.state = FAILED
+            self.error = "invalid proxy response: " + head.error
+            return
+        if head.state != COMPLETE:
+            return
+        self.status = head.code
+        self.reason = head.reason
+        self.proxy_authenticate = head.headers.get("proxy-authenticate")
+        if head.code >= 200 and head.code < 300:
+            self.leftover = self.inbuf[head.consumed:]
+            self.inbuf = []
+            self.state = DONE
+        elif head.code == 407:
+            self.state = FAILED
+            self.error = "proxy authentication required"
+        else:
+            self.state = FAILED
+            self.error = "proxy refused CONNECT: " + str(head.code) + " " + head.reason
+
+
+class ConnectRequest:
+    """A parsed CONNECT request. complete is False while more bytes are needed; ok is False on error."""
+    complete: bool
+    ok: bool
+    error: str
+    host: str
+    port: int
+    username: str
+    password: str
+    has_credentials: bool
+    consumed: int
+
+    def __init__(self) -> None:
+        """Create an empty, incomplete request."""
+        self.complete = False
+        self.ok = False
+        self.error = ""
+        self.host = ""
+        self.port = 0
+        self.username = ""
+        self.password = ""
+        self.has_credentials = False
+        self.consumed = 0
+
+
+def parse_connect_request(buf: list[int]) -> ConnectRequest:
+    """Server side: parse a CONNECT request head from buf (it may contain more bytes after it)."""
+    req: ConnectRequest = ConnectRequest()
+    head: Head = parse_request_head(buf, 0, Limits(16384, 64))
+    if head.state == ERROR:
+        req.complete = True
+        req.error = "invalid request: " + head.error
+        return req
+    if head.state != COMPLETE:
+        return req
+    req.complete = True
+    req.consumed = head.consumed
+    if head.method != "CONNECT":
+        req.error = "method is not CONNECT"
+        return req
+    target: str = head.target
+    colon: int = target.rfind(":")
+    if colon <= 0 or colon == len(target) - 1:
+        req.error = "CONNECT target must be host:port"
+        return req
+    port_text: str = target[colon + 1:]
+    port: int = 0
+    for ch in port_text:
+        if ord(ch) < 48 or ord(ch) > 57 or len(port_text) > 5:
+            req.error = "invalid port"
+            return req
+        port = port * 10 + ord(ch) - 48
+    if port < 1 or port > 65535:
+        req.error = "invalid port"
+        return req
+    host: str = target[:colon]
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:len(host) - 1]
+    req.host = host
+    req.port = port
+    auth: str = head.headers.get("proxy-authorization")
+    if auth.lower().startswith("basic "):
+        decoded: str = _from_utf8(base64_decode(auth[6:].strip()))
+        sep: int = decoded.find(":")
+        if sep >= 0:
+            req.username = decoded[:sep]
+            req.password = decoded[sep + 1:]
+            req.has_credentials = True
+    req.ok = True
+    return req
+
+
+def connect_response(status: int, reason: str = "", challenge: str = "") -> list[int]:
+    """A response to a CONNECT request. 200 opens the tunnel; 407 should carry a Proxy-Authenticate challenge."""
+    text: str = reason
+    if text == "":
+        text = "Connection established" if status == 200 else "Error"
+        if status == 407:
+            text = "Proxy Authentication Required"
+        elif status == 403:
+            text = "Forbidden"
+        elif status == 502:
+            text = "Bad Gateway"
+    out: str = "HTTP/1.1 " + str(status) + " " + text + "\r\n"
+    if status == 407 and challenge != "":
+        out += "Proxy-Authenticate: " + challenge + "\r\n"
+    if status != 200:
+        out += "Content-Length: 0\r\n"
+    out += "\r\n"
+    return _utf8(out)

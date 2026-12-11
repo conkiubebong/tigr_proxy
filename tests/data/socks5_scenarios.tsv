@@ -1,0 +1,12 @@
+noauth-domain	example.com	443			0	0	0
+noauth-ipv4	1.2.3.4	80			0	0	0
+noauth-ipv6	2001:db8::1	8080			0	0	0
+noauth-long-domain	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example.org	65535			0	0	0
+auth-domain	example.com	443	alice	s3cret	2	0	0
+auth-ipv4	10.0.0.7	22	bob	p@ss:word	2	0	0
+auth-rejected	example.com	443	alice	wrong	2	1	0
+auth-not-needed	example.com	443	alice	s3cret	0	0	0
+refused	example.com	443			0	0	5
+host-unreachable	example.com	443			0	0	4
+not-allowed	1.2.3.4	80			0	0	2
+no-acceptable-method	example.com	443			255	0	0

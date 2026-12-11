@@ -1,0 +1,25 @@
+from proxy import APPROVAL, DONE, Socks5Client, Socks5Server
+
+# Run: daomai run --path . --path <tigr-url> tests/bench_proxy.tg ; time it from the shell.
+
+
+def main() -> None:
+    users: dict[str, str] = {"alice": "s3cret"}
+    done: int = 0
+    for i in range(5000):
+        client: Socks5Client = Socks5Client("example.com", 443, "alice", "s3cret")
+        server: Socks5Server = Socks5Server(users)
+        server.receive(client.take_output())
+        client.receive(server.take_output())
+        server.receive(client.take_output())
+        client.receive(server.take_output())
+        server.receive(client.take_output())
+        if server.state == APPROVAL:
+            server.accept("0.0.0.0", 0)
+        client.receive(server.take_output())
+        if client.state == DONE:
+            done += 1
+    print("handshakes", done)
+
+
+main()
