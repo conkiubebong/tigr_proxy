@@ -7,7 +7,8 @@ Distribution `tigr-proxy` installs with `daomai install tigr-proxy` and exposes 
 | Capability | Public API | Source |
 | --- | --- | --- |
 | SOCKS5 client and server handshake | `Socks5Client`, `Socks5Server`, `encode_address`, `REP_*`, `CMD_*` | `proxy/_socks5.tg` |
-| HTTP CONNECT client and server side | `HttpConnectClient`, `build_connect_request`, `parse_connect_request`, `connect_response` | `proxy/_connect.tg` |
+| HTTP CONNECT client and server side | `HttpConnectClient`, `ConnectRequest`, `build_connect_request`, `parse_connect_request`, `connect_response` | `proxy/_connect.tg` |
+| CONNECT helpers | `authority`, `basic_authorization`, `base64_encode`, `base64_decode` | `proxy/_connect.tg` |
 
 Verified targets: windows-x64 (interpreter and native).
 
@@ -15,3 +16,9 @@ Verified targets: windows-x64 (interpreter and native).
 
 - `tigr-url` v0.2.0 (import `url`): `proxy/_socks5.tg` (`parse_ipv4`, `parse_ipv6`, `serialize_ipv6`).
 - `tigr-http` v0.2.0 (import `tigr_http`): `proxy/_connect.tg` (`tigr_http.parser`, `tigr_http.message.Limits`).
+
+## Documentation, tests and benchmarks
+
+- `proxy/__init__.tg`: public re-exports.
+- `proxy/docs/`: user documentation; [index](docs/README.md).
+- `tests/`: run `tests/run_tests.ps1`; goldens in `tests/data/`, their Go generators in `tests/tools/`, benchmark in `tests/benchmarks/`.

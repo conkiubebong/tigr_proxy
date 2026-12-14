@@ -1,6 +1,6 @@
 from proxy import APPROVAL, DONE, Socks5Client, Socks5Server
 
-# Run: daomai run --path . --path <tigr-url> tests/bench_proxy.tg ; time it from the shell.
+# Run from the repository root: daomai build --path . --path <tigr-url> --path <tigr-http> tests/benchmarks/bench_proxy.tg -o bench.exe ; time bench.exe.
 
 
 def main() -> None:
