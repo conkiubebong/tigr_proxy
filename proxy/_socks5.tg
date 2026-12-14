@@ -98,7 +98,12 @@ def _from_utf8(data: list[int], start: int, end: int) -> str:
 
 
 def encode_address(host: str, port: int) -> list[int]:
-    """ATYP, address and port bytes of a target (IPv4, IPv6 or domain name). [] if the host is too long."""
+    """ATYP, address and port bytes of a target (IPv4, IPv6 or domain name).
+
+    Returns [] for a host that cannot be encoded or a port outside 0 to 65535.
+    """
+    if port < 0 or port > 65535:
+        return []
     out: list[int] = []
     h: str = host
     if h.startswith("[") and h.endswith("]"):
@@ -173,6 +178,10 @@ class Socks5Client:
         pass_bytes: list[int] = _utf8(password)
         if len(user_bytes) > 255 or len(pass_bytes) > 255:
             self._fail("username or password longer than 255 bytes")
+            return
+        # Port 0 is meaningful for BIND and UDP ASSOCIATE, but nothing can be connected to it.
+        if port < 0 or port > 65535 or (port == 0 and command == CMD_CONNECT):
+            self._fail("invalid target port")
             return
         if len(encode_address(host, port)) == 0:
             self._fail("invalid target host")
@@ -311,7 +320,7 @@ class Socks5Server:
     Pass users (name to password) to require username/password; leave it empty to accept
     anonymous clients. When state becomes APPROVAL, command, host and port hold the request:
     call accept() or reject(), then send take_output(). After accept(), state is DONE and
-    leftover holds bytes the client sent early.
+    leftover holds bytes the client sent early, including those fed while in APPROVAL.
     """
     state: int
     error: str
@@ -357,7 +366,7 @@ class Socks5Server:
 
     def receive(self, data: list[int]) -> None:
         """Feed bytes received from the client."""
-        if self.state == DONE:
+        if self.state == DONE or self.state == APPROVAL:
             for b in data:
                 self.leftover.append(b)
             return

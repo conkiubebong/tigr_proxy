@@ -23,6 +23,7 @@ The tests cover:
 - Go `golang.org/x/net/proxy` v0.65.0 SOCKS5 client against a scripted server: 12 scenarios (no auth, domain, IPv4, IPv6, 141 byte domain, authentication success and failure, refused/unreachable/not allowed replies, no acceptable method) with identical bytes in every phase and identical outcome (`tests/tools/gen_socks5.go`).
 - Go `net/http` CONNECT request bytes: 4 cases byte for byte (`tests/tools/gen_connect.go`).
 - Client against server loopback with chunked delivery, authentication failures, IPv6, early data, malformed input.
+- Control characters in every text input of the CONNECT builders, port limits, and bytes fed to the server during `APPROVAL`.
 
 Rust `fast-socks5` 1.0.0 was meant to be the second reference, but its `socket2` dependency did not compile with the Rust toolchain available when the module was written, so there is no Rust golden file. The RFC 1928 and RFC 1929 message layouts are covered by the tests above.
 

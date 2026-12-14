@@ -1,5 +1,5 @@
 import fs
-from proxy import DONE, FAILED, APPROVAL, WAITING, HttpConnectClient, Socks5Client, Socks5Server, base64_decode, base64_encode, build_connect_request, connect_response, parse_connect_request, reply_message
+from proxy import DONE, FAILED, APPROVAL, WAITING, HttpConnectClient, Socks5Client, Socks5Server, base64_decode, base64_encode, build_connect_request, connect_response, encode_address, parse_connect_request, reply_message
 
 # Run from the repository root with tigr-url and tigr-http on the path:
 #   daomai run --strict --path . --path <tigr-url> --path <tigr-http> tests/proxy_probe.tg
@@ -202,7 +202,78 @@ def test_connect() -> None:
     print("PASS HTTP CONNECT client and server sides")
 
 
+def test_connect_control_characters() -> None:
+    bad: list[str] = ["\r", "\n", "\r\nX-Evil: 1", chr(0), "\t", chr(127), chr(133)]
+    for c in bad:
+        text: str = "a" + c + "b"
+        assert len(build_connect_request(text, 443)) == 0
+        assert len(build_connect_request("example.com", 443, "", "", text)) == 0
+        assert len(build_connect_request("example.com", 443, "", "", "", {text: "v"})) == 0
+        assert len(build_connect_request("example.com", 443, "", "", "", {"X-A": "1", "X-B": text})) == 0
+        by_host: HttpConnectClient = HttpConnectClient(text, 443)
+        from_host: list[int] = by_host.take_output()
+        assert by_host.state == FAILED and by_host.error != "" and len(from_host) == 0
+        by_agent: HttpConnectClient = HttpConnectClient("example.com", 443, "", "", text)
+        from_agent: list[int] = by_agent.take_output()
+        assert by_agent.state == FAILED and len(from_agent) == 0
+        assert len(connect_response(200, text)) == 0
+        assert len(connect_response(407, "", text)) == 0
+    # Any header name and any printable value is still sent as given.
+    got: list[int] = build_connect_request("h", 1, "", "", "", {"X-Custom.Name_1!": "a b; c=\"d\": " + chr(233), "Host-Override": ""})
+    want: str = "CONNECT h:1 HTTP/1.1\r\nHost: h:1\r\nX-Custom.Name_1!: a b; c=\"d\": "
+    for i in range(len(want)):
+        assert got[i] == ord(want[i])
+    tail: str = "\r\nHost-Override: \r\n\r\n"
+    for k in range(len(tail)):
+        assert got[len(got) - len(tail) + k] == ord(tail[k])
+    assert got[len(want)] == 195 and got[len(want) + 1] == 169 and len(got) == len(want) + 2 + len(tail)
+    print("PASS control characters rejected in CONNECT requests and responses")
+
+
+def test_ports() -> None:
+    wrong: list[int] = [-1, 0, 65536, 70000]
+    for port in wrong:
+        assert len(build_connect_request("example.com", port)) == 0
+        http: HttpConnectClient = HttpConnectClient("example.com", port)
+        from_http: list[int] = http.take_output()
+        assert http.state == FAILED and len(from_http) == 0
+        socks: Socks5Client = Socks5Client("example.com", port)
+        from_socks: list[int] = socks.take_output()
+        assert socks.state == FAILED and socks.error == "invalid target port" and len(from_socks) == 0
+    assert len(encode_address("example.com", -1)) == 0
+    assert len(encode_address("127.0.0.1", 65536)) == 0
+    assert len(encode_address("::1", 70000)) == 0
+    # Port 0 stays valid where the protocol uses it: replies and UDP ASSOCIATE.
+    assert len(encode_address("0.0.0.0", 0)) == 7
+    assert Socks5Client("0.0.0.0", 0, "", "", 3).state == WAITING
+    assert Socks5Client("example.com", 1).state == WAITING
+    assert Socks5Client("example.com", 65535).state == WAITING
+    assert len(build_connect_request("example.com", 65535)) > 0
+    # An unusable bound port in accept() is answered with 0.0.0.0:0, as a bad bound host is.
+    server: Socks5Server = Socks5Server({})
+    server.receive([5, 1, 0, 5, 1, 0, 1, 10, 0, 0, 1, 0, 80])
+    server.take_output()
+    server.accept("192.0.2.1", 70000)
+    assert hexs(server.take_output()) == "05000001000000000000"
+    print("PASS ports out of range rejected")
+
+
+def test_socks5_bytes_during_approval() -> None:
+    server: Socks5Server = Socks5Server({})
+    server.receive([5, 1, 0, 5, 1, 0, 1, 10, 0, 0, 1, 0, 80, 11])
+    assert server.state == APPROVAL
+    server.receive([22, 33])
+    server.receive([44])
+    server.accept()
+    server.receive([55])
+    assert server.state == DONE and hexs(server.leftover) == "0b16212c37"
+    print("PASS SOCKS5 server keeps bytes received while waiting for approval")
+
+
 test_socks5_go_golden()
 test_socks5_loopback()
 test_socks5_edges()
 test_connect()
+test_connect_control_characters()
+test_ports()
+test_socks5_bytes_during_approval()

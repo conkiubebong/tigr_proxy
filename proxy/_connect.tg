@@ -108,8 +108,37 @@ def authority(host: str, port: int) -> str:
     return h + ":" + str(port)
 
 
+def _has_control(text: str) -> bool:
+    # C0 controls (CR, LF, NUL, tab...), DEL and C1 controls: any could end or corrupt a head line.
+    for ch in text:
+        cp: int = ord(ch)
+        if cp < 32 or (cp >= 127 and cp <= 159):
+            return True
+    return False
+
+
+def _request_problem(host: str, port: int, user_agent: str, extra_headers: dict[str, str]) -> str:
+    # "" when the request can be written, else why not.
+    if port < 1 or port > 65535:
+        return "invalid target port"
+    if _has_control(host):
+        return "control character in target host"
+    if _has_control(user_agent):
+        return "control character in user_agent"
+    for name in extra_headers:
+        if _has_control(name) or _has_control(extra_headers[name]):
+            return "control character in extra header"
+    return ""
+
+
 def build_connect_request(host: str, port: int, username: str = "", password: str = "", user_agent: str = "", extra_headers: dict[str, str] = {}) -> list[int]:
-    """The CONNECT request bytes for host:port. Credentials add Proxy-Authorization (Basic)."""
+    """The CONNECT request bytes for host:port. Credentials add Proxy-Authorization (Basic).
+
+    Returns [] when port is not 1 to 65535, or when host, user_agent or an extra header name or
+    value holds a control character. Any other header name and value is written as given.
+    """
+    if _request_problem(host, port, user_agent, extra_headers) != "":
+        return []
     target: str = authority(host, port)
     text: str = "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n"
     if user_agent != "":
@@ -128,7 +157,8 @@ class HttpConnectClient:
     take_output() gives the request; feed the proxy's answer to receive(). On DONE the tunnel
     is open and leftover holds bytes that followed the response head. On FAILED, status says
     what the proxy answered (407 comes with the Proxy-Authenticate challenge in
-    proxy_authenticate).
+    proxy_authenticate). A bad port, or a control character in host or user_agent, makes the
+    state FAILED at once with nothing to send.
     """
     state: int
     error: str
@@ -151,6 +181,9 @@ class HttpConnectClient:
         self.inbuf = []
         self.leftover = []
         self.limits = Limits(16384, 64)
+        if len(self.out) == 0:
+            self.state = FAILED
+            self.error = _request_problem(host, port, user_agent, {})
 
     def take_output(self) -> list[int]:
         """Bytes to send to the proxy; clears the buffer."""
@@ -265,7 +298,12 @@ def parse_connect_request(buf: list[int]) -> ConnectRequest:
 
 
 def connect_response(status: int, reason: str = "", challenge: str = "") -> list[int]:
-    """A response to a CONNECT request. 200 opens the tunnel; 407 should carry a Proxy-Authenticate challenge."""
+    """A response to a CONNECT request. 200 opens the tunnel; 407 should carry a Proxy-Authenticate challenge.
+
+    Returns [] when reason, or the challenge of a 407, holds a control character.
+    """
+    if _has_control(reason) or (status == 407 and _has_control(challenge)):
+        return []
     text: str = reason
     if text == "":
         text = "Connection established" if status == 200 else "Error"

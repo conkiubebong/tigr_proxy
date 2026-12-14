@@ -18,7 +18,7 @@ It offers "no authentication", and also username/password when `username` is not
 | `bound_host`, `bound_port` | bound address from a successful reply |
 | `leftover` | bytes that followed the reply (tunnel data) |
 
-The constructor fails at once (`state` is `FAILED`, no output) when the username or password is longer than 255 bytes in UTF-8, or the host cannot be encoded.
+The constructor fails at once (`state` is `FAILED`, no output) when the username or password is longer than 255 bytes in UTF-8, the host cannot be encoded, or the port is outside 0 to 65535 (port 0 is also refused for CONNECT).
 
 ## Server
 
@@ -33,9 +33,9 @@ When `state` becomes `APPROVAL`, look at `command`, `host`, `port` and `username
 
 Then send `take_output()`. Send it after a failure too: it holds the refusal for the client.
 
-The server does not judge the command. `BIND` and `UDP ASSOCIATE` also reach `APPROVAL`, so check `command` and reject what you do not serve. Do not call `receive()` while in `APPROVAL` ([why](troubleshooting.md#known-limitations)).
+The server does not judge the command. `BIND` and `UDP ASSOCIATE` also reach `APPROVAL`, so check `command` and reject what you do not serve.
 
-`leftover` holds bytes the client sent early: those that arrived with the request, and those you feed after `DONE`.
+`leftover` holds bytes the client sent early: those that arrived with the request, and those you feed during `APPROVAL` or after `DONE`, in order.
 
 ## Example: refusing a request
 
@@ -79,7 +79,7 @@ main()
 - an IPv6 literal, with or without brackets, uses ATYP 4;
 - any other name uses ATYP 3 and is sent in UTF-8 (1 to 255 bytes).
 
-It returns `[]` for a host it cannot encode. It does not check the port range.
+It returns `[]` for a host it cannot encode or a port outside 0 to 65535.
 
 ```tigr
 from proxy import encode_address

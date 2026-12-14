@@ -16,7 +16,7 @@ The CONNECT method (RFC 9110 section 9.3.6) with Basic proxy authorization. The 
 | `error` | reason when `FAILED` ([list](troubleshooting.md#http-connect-client)) |
 | `leftover` | bytes that followed the response head (tunnel data) |
 
-A 2xx status opens the tunnel. 407 and every other status fail.
+A 2xx status opens the tunnel. 407 and every other status fail. A port outside 1 to 65535, or a control character in `host` or `user_agent`, fails at once: `state` is `FAILED` and `take_output()` is empty.
 
 ```tigr
 from proxy import DONE, HttpConnectClient, connect_response, parse_connect_request
@@ -72,7 +72,7 @@ main()
 | `base64_encode(data)` | standard Base64 with padding |
 | `base64_decode(text)` | bytes, or `[]` for invalid text |
 
-`host`, `user_agent`, `extra_headers`, `reason` and `challenge` are written into the head as given. See [known limitations](troubleshooting.md#known-limitations).
+Any header name and value can be passed in `extra_headers`, but none of `host`, `user_agent`, a header name or value, `reason` or `challenge` may hold a control character (CR, LF, NUL, tab, DEL and the like), so one value cannot add header lines. `build_connect_request` and `connect_response` then return `[]`; check for that before sending ([details](troubleshooting.md#a-builder-returns-)).
 
 ```tigr
 from proxy import authority, base64_decode, base64_encode, basic_authorization, build_connect_request

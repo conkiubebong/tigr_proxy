@@ -5,6 +5,7 @@
 | `error` | Cause |
 |---|---|
 | `username or password longer than 255 bytes` | too long in UTF-8 |
+| `invalid target port` | outside 0 to 65535, or 0 with the CONNECT command |
 | `invalid target host` | empty, a name over 255 bytes, or a bad IPv6 literal |
 | `bad SOCKS version in method selection`, `bad SOCKS version in reply` | the peer is not speaking SOCKS5 (check host and port of the proxy) |
 | `proxy requires username and password` | the proxy chose password authentication and no username was given |
@@ -28,9 +29,19 @@
 
 | `error` | Cause |
 |---|---|
+| `invalid target port` | outside 1 to 65535; nothing is sent |
+| `control character in target host`, `control character in user_agent` | rejected to prevent header injection; nothing is sent |
 | `invalid proxy response: ...` | the response head could not be parsed or exceeds the limits |
 | `proxy authentication required` | 407; see `proxy_authenticate` |
 | `proxy refused CONNECT: ...` | any other status outside 2xx |
+
+## A builder returns `[]`
+
+- `build_connect_request`: the port is outside 1 to 65535, or `host`, `user_agent`, or an extra header name or value holds a control character (CR, LF, NUL, tab, DEL and the like).
+- `connect_response`: `reason`, or the `challenge` of a 407, holds a control character.
+- `encode_address`: the host cannot be encoded, or the port is outside 0 to 65535.
+
+## HTTP CONNECT server
 
 `parse_connect_request` reports `invalid request: ...`, `method is not CONNECT`, `CONNECT target must be host:port` or `invalid port`.
 
@@ -40,6 +51,5 @@ It needs more bytes. Send `take_output()` after every `receive()`, and apply you
 
 ## Known limitations
 
-- `Socks5Server.receive()` discards bytes passed in while `state` is `APPROVAL`. Stop reading from the client until you have called `accept()`.
-- Ports are not range-checked when sent. Pass 1 to 65535 to `Socks5Client`, `encode_address`, `HttpConnectClient` and `build_connect_request`.
-- The CONNECT builders do not reject CR or LF. Validate any untrusted `host`, `user_agent`, header, `reason` or `challenge` first, or it can inject header lines.
+- Version 0.1.0 does not reject CR or LF in the CONNECT builders, does not range-check ports, and drops bytes passed to `Socks5Server.receive()` during `APPROVAL`. With that version, validate untrusted input yourself and do not read from the client before `accept()`.
+- Bytes fed during `APPROVAL` are kept in memory without a limit. Stop reading from the client if the decision takes long.
