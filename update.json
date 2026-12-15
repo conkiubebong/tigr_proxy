@@ -1,7 +1,7 @@
 {
   "name": "tigr_proxy",
   "description": "Sans-IO SOCKS5 (RFC 1928/1929) and HTTP CONNECT proxy handshake state machines.",
-  "latest": "v0.1.0",
+  "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-proxy/releases/download/v0.1.0/tigr-proxy-v0.1.0.zip",
@@ -10,6 +10,15 @@
       "dependencies": {
         "tigr-url": "v0.2.0",
         "tigr-http": "v0.2.0"
+      }
+    },
+    "v0.2.0": {
+      "url": "https://github.com/conkiubebong/tigr_proxy/releases/download/v0.2.0/tigr_proxy-v0.2.0.zip",
+      "sha256": "c79faf98ba64cfb18578773894f5c05f6bcb1e220abfc6d2c0e42d2d719f618d",
+      "date": "2026-12-15",
+      "dependencies": {
+        "tigr_http": "v0.4.0",
+        "tigr_url": "v0.3.0"
       }
     }
   },
