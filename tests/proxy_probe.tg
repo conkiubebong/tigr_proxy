@@ -1,8 +1,8 @@
 import fs
 from proxy import DONE, FAILED, APPROVAL, WAITING, HttpConnectClient, Socks5Client, Socks5Server, base64_decode, base64_encode, build_connect_request, connect_response, encode_address, parse_connect_request, reply_message
 
-# Run from the repository root with tigr-url and tigr-http on the path:
-#   daomai run --strict --path . --path <tigr-url> --path <tigr-http> tests/proxy_probe.tg
+# Run from the repository root with tigr_url and tigr_http on the path:
+#   daomai run --strict --path . --path <tigr_url> --path <tigr_http> tests/proxy_probe.tg
 #   - Go golang.org/x/net/proxy SOCKS5 client bytes (tests/data/go_socks5.tsv)
 #   - Go net/http CONNECT request bytes (tests/data/go_connect.tsv)
 

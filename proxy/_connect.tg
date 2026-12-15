@@ -1,6 +1,6 @@
 """HTTP CONNECT proxy handshake (RFC 9110 section 9.3.6) as sans-IO state machines.
 
-The HTTP head is read with the sans-IO parser of tigr-http; this module only builds the
+The HTTP head is read with the sans-IO parser of tigr_http; this module only builds the
 CONNECT request, interprets the status and handles Proxy-Authorization (Basic).
 """
 
