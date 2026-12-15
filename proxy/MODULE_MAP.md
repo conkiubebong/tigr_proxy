@@ -2,7 +2,7 @@
 
 ## Capabilities
 
-Distribution `tigr-proxy` installs with `daomai install tigr-proxy` and exposes `import proxy`.
+Distribution `tigr_proxy` installs with `daomai install tigr_proxy` and exposes `import proxy`.
 
 | Capability | Public API | Source |
 | --- | --- | --- |
@@ -14,8 +14,8 @@ Verified targets: windows-x64 (interpreter and native).
 
 ## Dependencies
 
-- `tigr-url` v0.2.0 (import `url`): `proxy/_socks5.tg` (`parse_ipv4`, `parse_ipv6`, `serialize_ipv6`).
-- `tigr-http` v0.2.0 (import `tigr_http`): `proxy/_connect.tg` (`tigr_http.parser`, `tigr_http.message.Limits`).
+- `tigr_url` v0.2.0 (import `url`): `proxy/_socks5.tg` (`parse_ipv4`, `parse_ipv6`, `serialize_ipv6`).
+- `tigr_http` v0.2.0 (import `tigr_http`): `proxy/_connect.tg` (`tigr_http.parser`, `tigr_http.message.Limits`).
 
 ## Documentation, tests and benchmarks
 

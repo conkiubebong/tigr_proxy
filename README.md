@@ -1,14 +1,14 @@
-# tigr-proxy
+# tigr_proxy
 
 Proxy handshakes for Tigr as sans-IO state machines: SOCKS5 (RFC 1928) with username/password (RFC 1929), client and server, and HTTP CONNECT, client and server. You feed it the bytes you received and send the bytes it produces; it opens no sockets and starts no threads. Verified on Windows x64.
 
 ## Install
 
 ```sh
-daomai install tigr-proxy
+daomai install tigr_proxy
 ```
 
-It depends on `tigr-url` (address parsing) and `tigr-http` (HTTP head parsing).
+It depends on `tigr_url` (address parsing) and `tigr_http` (HTTP head parsing).
 
 ## Quick start
 

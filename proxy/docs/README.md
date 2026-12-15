@@ -1,4 +1,4 @@
-# tigr-proxy documentation
+# tigr_proxy documentation
 
 - [SOCKS5](socks5.md): client, server, constants and address encoding.
 - [HTTP CONNECT](http-connect.md): client, server side and helpers.
@@ -15,7 +15,7 @@ Each machine (`Socks5Client`, `Socks5Server`, `HttpConnectClient`) is driven the
 2. Pass what you received to `receive()`, in chunks of any size.
 3. Repeat until `state` leaves `WAITING`. A server then waits in `APPROVAL` for your decision.
 
-The sockets are yours (for example the `net` module or `tigr-net`), and so are timeouts.
+The sockets are yours (for example the `net` module or `tigr_net`), and so are timeouts.
 
 ## Platforms
 

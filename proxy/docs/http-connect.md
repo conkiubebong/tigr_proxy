@@ -1,6 +1,6 @@
 # HTTP CONNECT
 
-The CONNECT method (RFC 9110 section 9.3.6) with Basic proxy authorization. The HTTP head is parsed by `tigr-http`, limited to 16384 bytes and 64 headers.
+The CONNECT method (RFC 9110 section 9.3.6) with Basic proxy authorization. The HTTP head is parsed by `tigr_http`, limited to 16384 bytes and 64 headers.
 
 ## Client
 

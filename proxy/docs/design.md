@@ -3,8 +3,8 @@
 ## Behaviour
 
 - The machine is the protocol: `receive()` accepts any chunking (tested with 1, 3 and 64 byte chunks), keeps partial messages and does not consume past the end of a message, so tunnel bytes that arrive in the same packet as the reply are returned in `leftover`.
-- Bytes are `list[int]`, so the module does not depend on a buffer type and works the same over `net`, `tigr-net` or a test script.
-- HTTP parsing stays in `tigr-http`; only the CONNECT-specific rules live here.
+- Bytes are `list[int]`, so the module does not depend on a buffer type and works the same over `net`, `tigr_net` or a test script.
+- HTTP parsing stays in `tigr_http`; only the CONNECT-specific rules live here.
 
 ## Not included
 
@@ -15,7 +15,7 @@ SOCKS4 and 4a, GSSAPI authentication, UDP relay framing (the UDP ASSOCIATE comma
 From the repository root:
 
 ```sh
-powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1 -Daomai path\to\daomai.exe -UrlPath path\to\tigr-url -HttpPath path\to\tigr-http
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1 -Daomai path\to\daomai.exe -UrlPath path\to\tigr_url -HttpPath path\to\tigr_http
 ```
 
 The tests cover:
@@ -27,7 +27,7 @@ The tests cover:
 
 Rust `fast-socks5` 1.0.0 was meant to be the second reference, but its `socket2` dependency did not compile with the Rust toolchain available when the module was written, so there is no Rust golden file. The RFC 1928 and RFC 1929 message layouts are covered by the tests above.
 
-The test run does not use `--strict`, because `tigr-http` 0.2.0 (the version this release depends on) does not pass it. The same test passes `--strict` with `tigr-http` 0.3.0.
+The test run does not use `--strict`, because `tigr_http` 0.2.0 (the version this release depends on) does not pass it. The same test passes `--strict` with `tigr_http` 0.3.0.
 
 ## Benchmark
 

@@ -1,5 +1,5 @@
 {
-  "name": "tigr-proxy",
+  "name": "tigr_proxy",
   "description": "Sans-IO SOCKS5 (RFC 1928/1929) and HTTP CONNECT proxy handshake state machines.",
   "latest": "v0.1.0",
   "versions": {
