@@ -1,6 +1,10 @@
 {
   "name": "tigr_proxy",
   "description": "Sans-IO SOCKS5 (RFC 1928/1929) and HTTP CONNECT proxy handshake state machines.",
+  "summary": "Sans-IO SOCKS5 (RFC 1928/1929) and HTTP CONNECT proxy handshake state machines for both client and server sides.",
+  "domain": "networking",
+  "use_when": "Use it to tunnel connections through a SOCKS5 or HTTP CONNECT proxy, or to build one; you supply the socket I/O.",
+  "keywords": ["proxy", "socks5", "socks", "http connect", "rfc 1928", "rfc 1929", "tunnel", "handshake"],
   "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {
