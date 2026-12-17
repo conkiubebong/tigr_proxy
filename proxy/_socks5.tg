@@ -364,6 +364,22 @@ class Socks5Server:
         self.out = []
         return copy
 
+    def release_state(self) -> None:
+        """Drop buffered handshake state before the owner is retired.
+
+        Keep this operation inside the module that defines ``Socks5Server``.
+        Besides making the lifecycle explicit for long-lived relays, callers
+        no longer need to reach through an imported class to mutate private
+        collection fields (which older native SSA builds could not resolve).
+        Rebinding the collections gives the ownership lowering one clear
+        owner and avoids a second release when the server object is destroyed.
+        """
+        self.inbuf = []
+        self.out = []
+        self.leftover = []
+        self.host = ""
+        self.username = ""
+
     def receive(self, data: list[int]) -> None:
         """Feed bytes received from the client."""
         if self.state == DONE or self.state == APPROVAL:
