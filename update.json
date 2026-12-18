@@ -1,11 +1,11 @@
 {
   "name": "tigr_proxy",
-  "description": "Sans-IO SOCKS5 (RFC 1928/1929) and HTTP CONNECT proxy handshake state machines.",
-  "summary": "Sans-IO SOCKS5 (RFC 1928/1929) and HTTP CONNECT proxy handshake state machines for both client and server sides.",
+  "description": "SOCKS5 and HTTP CONNECT handshakes plus a bounded TCP proxy core with sticky weighted route snapshots.",
+  "summary": "Sans-IO SOCKS5/HTTP CONNECT protocol support and a non-blocking TCP core for long-lived PPPoE and group-port tunnels.",
   "domain": "networking",
-  "use_when": "Use it to tunnel connections through a SOCKS5 or HTTP CONNECT proxy, or to build one; you supply the socket I/O.",
+  "use_when": "Use it to build SOCKS5 or HTTP CONNECT TCP relays with stable per-tunnel egress selection; advanced UDP/TUN/TLS transports remain outside this API.",
   "keywords": ["proxy", "socks5", "socks", "http connect", "rfc 1928", "rfc 1929", "tunnel", "handshake"],
-  "latest": "v0.2.1",
+  "latest": "v0.3.0",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-proxy/releases/download/v0.1.0/tigr-proxy-v0.1.0.zip",
@@ -32,6 +32,16 @@
       "dependencies": {
         "tigr_http": "v0.4.0",
         "tigr_url": "v0.3.0"
+      }
+    },
+    "v0.3.0": {
+      "url": "https://github.com/conkiubebong/tigr_proxy/releases/download/v0.3.0/tigr_proxy-v0.3.0.zip",
+      "sha256": "ee420db221ad85efad4a44950e02e858429e2fd9f480f588034da5345a90c757",
+      "date": "2026-12-18",
+      "dependencies": {
+        "tigr_http": "v0.4.0",
+        "tigr_url": "v0.3.0",
+        "tigr_net": "v0.3.8"
       }
     }
   },

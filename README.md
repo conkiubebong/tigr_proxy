@@ -1,6 +1,6 @@
 # tigr_proxy
 
-Proxy handshakes for Tigr as sans-IO state machines: SOCKS5 (RFC 1928) with username/password (RFC 1929), client and server, and HTTP CONNECT, client and server. You feed it the bytes you received and send the bytes it produces; it opens no sockets and starts no threads. Verified on Windows x64.
+Proxy handshakes and a bounded TCP core for Tigr: SOCKS5 (RFC 1928) with username/password (RFC 1929), HTTP CONNECT, immutable weighted route snapshots, and a non-blocking listener facade. Handshakes remain sans-IO; the core does not spawn threads. Advanced UDP, TUN, TLS-obfuscation and rule-engine transports remain outside this stable TCP API.
 
 ## Install
 
@@ -40,5 +40,6 @@ main()
 |---|---|---|
 | `proxy` | `Socks5Client`, `Socks5Server` and SOCKS5 constants | [SOCKS5](proxy/docs/socks5.md) |
 | `proxy` | `HttpConnectClient`, CONNECT request parsing and responses | [HTTP CONNECT](proxy/docs/http-connect.md) |
+| `proxy` | `Route`, `RouteSnapshot`, `ProxyCore`, `ProxyListener` | [TCP core](proxy/docs/tcp-core.md) |
 
 Full index: [proxy/docs/README.md](proxy/docs/README.md). Licence: [MIT](proxy/LICENSE-MIT) or [Apache-2.0](proxy/LICENSE-APACHE).

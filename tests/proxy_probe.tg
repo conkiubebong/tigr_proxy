@@ -270,6 +270,20 @@ def test_socks5_bytes_during_approval() -> None:
     print("PASS SOCKS5 server keeps bytes received while waiting for approval")
 
 
+def test_route_snapshot_sticky_weighted() -> None:
+    from proxy import Route, RouteSnapshot
+    snapshot: RouteSnapshot = RouteSnapshot([Route(10, "ppp0", 100, 1), Route(20, "ppp1", 200, 3)])
+    counts: dict[int, int] = {}
+    for i in range(400):
+        route: Route = snapshot.choose()
+        counts[route.egress_id] = counts.get(route.egress_id, 0) + 1
+    assert counts[10] == 100 and counts[20] == 300
+    frozen: RouteSnapshot = snapshot.copy()
+    snapshot.add(Route(30, "ppp2", 300, 1))
+    assert len(frozen.routes) == 2 and len(snapshot.routes) == 3
+    print("PASS immutable weighted route snapshots")
+
+
 test_socks5_go_golden()
 test_socks5_loopback()
 test_socks5_edges()
@@ -277,3 +291,4 @@ test_connect()
 test_connect_control_characters()
 test_ports()
 test_socks5_bytes_during_approval()
+test_route_snapshot_sticky_weighted()

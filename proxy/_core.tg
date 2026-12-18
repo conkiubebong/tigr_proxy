@@ -1,0 +1,33 @@
+"""TCP proxy core facade.
+
+The core owns only listener and route snapshots.  A selected route is sticky
+for the caller's tunnel; replacing the snapshot affects new connections only.
+Advanced UDP/TUN/TLS transports are intentionally outside this stable TCP API.
+"""
+
+from ._route import Route, RouteSnapshot
+from ._listener import ProxyListener
+
+class ProxyCore:
+    listener: ProxyListener
+    routes: RouteSnapshot
+    accepted: int
+    rejected: int
+
+    def __init__(self, address: str, users: dict[str, str] = {}, routes: RouteSnapshot = RouteSnapshot()) -> None:
+        self.listener = ProxyListener(address, users)
+        self.routes = routes.copy()
+        self.accepted = 0
+        self.rejected = 0
+
+    def replace_routes(self, routes: RouteSnapshot) -> None:
+        """Atomically publish routes for future tunnels only."""
+        self.routes = routes.copy()
+
+    def next_route(self) -> Route:
+        """Select a sticky route for one newly accepted tunnel."""
+        self.accepted += 1
+        return self.routes.choose()
+
+    def close(self) -> None:
+        self.listener.close()

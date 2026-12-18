@@ -1,0 +1,56 @@
+"""Immutable route selection primitives for TCP proxy tunnels.
+
+The selector is deliberately independent from sockets: callers snapshot a set
+of healthy egresses before opening a tunnel, then keep the selected route for
+that tunnel's lifetime.  This prevents a health update from interrupting
+healthy WebSockets.
+"""
+
+class Route:
+    egress_id: int
+    ifname: str
+    mark: int
+    weight: int
+
+    def __init__(self, egress_id: int, ifname: str = "", mark: int = -1, weight: int = 100) -> None:
+        self.egress_id = egress_id
+        self.ifname = ifname
+        self.mark = mark
+        self.weight = weight if weight > 0 else 1
+
+
+class RouteSnapshot:
+    routes: list[Route]
+    cursor: int
+    total_weight: int
+
+    def __init__(self, routes: list[Route] = []) -> None:
+        self.routes = []
+        self.cursor = 0
+        self.total_weight = 0
+        for route in routes:
+            self.add(route)
+
+    def add(self, route: Route) -> None:
+        self.routes.append(route)
+        self.total_weight += route.weight
+
+    def choose(self) -> Route:
+        if len(self.routes) == 0:
+            return Route(0)
+        # Smooth enough for connection assignment while remaining deterministic
+        # and allocation-free in the hot path.  Weighted expansion is avoided.
+        ticket: int = self.cursor % self.total_weight
+        self.cursor += 1
+        offset: int = 0
+        for route in self.routes:
+            offset += route.weight
+            if ticket < offset:
+                return route
+        return self.routes[len(self.routes) - 1]
+
+    def copy(self) -> RouteSnapshot:
+        result: RouteSnapshot = RouteSnapshot()
+        for route in self.routes:
+            result.add(Route(route.egress_id, route.ifname, route.mark, route.weight))
+        return result

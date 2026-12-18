@@ -1,0 +1,24 @@
+"""Non-blocking listener boundary for the proxy core."""
+
+from tigr_net import Conn, Listener, SockOpts, listen_opts
+
+HANDSHAKE_BUFFER: int = 16384
+
+class ProxyListener:
+    listener: Listener
+    users: dict[str, str]
+
+    def __init__(self, address: str, users: dict[str, str] = {}) -> None:
+        opts: SockOpts = SockOpts()
+        opts.reuseaddr = 1
+        self.listener = listen_opts(address, 4096, opts)
+        self.users = users
+
+    def accept(self) -> Conn:
+        return self.listener.try_accept()
+
+    def is_ready(self) -> bool:
+        return self.listener.err == 0
+
+    def close(self) -> None:
+        self.listener.close()
