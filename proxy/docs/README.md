@@ -2,6 +2,7 @@
 
 - [SOCKS5](socks5.md): client, server, constants and address encoding.
 - [HTTP CONNECT](http-connect.md): client, server side and helpers.
+- [TCP core](tcp-core.md): sticky routes, listener facade and bounded relay.
 - [Design and development](design.md): how the state machines behave, what is not included, tests, benchmark, origin.
 - [Troubleshooting](troubleshooting.md): error messages and known limitations. Read the limitations before writing a server or passing untrusted input.
 

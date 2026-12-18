@@ -1,6 +1,6 @@
 # tigr_proxy
 
-Proxy handshakes and a bounded TCP core for Tigr: SOCKS5 (RFC 1928) with username/password (RFC 1929), HTTP CONNECT, immutable weighted route snapshots, and a non-blocking listener facade. Handshakes remain sans-IO; the core does not spawn threads. Advanced UDP, TUN, TLS-obfuscation and rule-engine transports remain outside this stable TCP API.
+Proxy handshakes and a bounded TCP core for Tigr: SOCKS5 (RFC 1928) with username/password (RFC 1929), HTTP CONNECT, immutable weighted route snapshots, a non-blocking listener facade, and a reusable backpressure-aware `TcpRelay`. Handshakes remain sans-IO; the core does not spawn threads. Advanced UDP, TUN, TLS-obfuscation and rule-engine transports remain outside this stable TCP API.
 
 ## Install
 
