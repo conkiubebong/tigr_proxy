@@ -1,0 +1,18 @@
+from proxy import TcpRelay
+from tigr_net import Conn, unix_pair, EV_READ, EV_WRITE
+from tigr_net._buf import zeros
+
+def main() -> None:
+    client: list[Conn] = unix_pair()
+    target: list[Conn] = unix_pair()
+    relay: TcpRelay = TcpRelay(client[0], target[0])
+    client[1].write_text("hello")
+    relay.pump(EV_READ | EV_WRITE, EV_READ | EV_WRITE)
+    buf: list[u8] = zeros(8)
+    n: int = target[1].try_read(buf, 0, 8)
+    print("TCP-RELAY-OK n=" + str(n) + " text=" + buf[0:5].decode_utf8())
+    relay.close()
+    client[1].close()
+    target[1].close()
+
+main()

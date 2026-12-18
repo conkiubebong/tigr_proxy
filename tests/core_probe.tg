@@ -1,0 +1,8 @@
+from proxy import ProxyCore
+
+def main() -> None:
+    core: ProxyCore = ProxyCore("127.0.0.1:0", {})
+    print("PROXY-CORE-LISTENER-OK gen=" + str(core.route_generation()))
+    core.close()
+
+main()
