@@ -1,0 +1,14 @@
+from proxy import Route, RouteSnapshot
+s: RouteSnapshot = RouteSnapshot([Route(10, "ppp0", 100, 1), Route(20, "ppp1", 200, 3)])
+assert s.generation == 0
+for i in range(400):
+    r: Route = s.choose()
+    assert r.generation == 0
+copy: RouteSnapshot = s.copy()
+out: Route = copy.choose()
+out.ifname = "changed"
+assert copy.routes[0].ifname == "ppp0"
+next: RouteSnapshot = RouteSnapshot([Route(30, "ppp2", 300, 1)], 4)
+fresh: Route = next.choose()
+assert fresh.generation == 4
+print("ROUTE-GENERATION-COPY-WEIGHT-OK")

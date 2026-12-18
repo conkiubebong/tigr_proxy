@@ -13,16 +13,24 @@ class ProxyCore:
     routes: RouteSnapshot
     accepted: int
     rejected: int
+    generation: int
 
     def __init__(self, address: str, users: dict[str, str] = {}, routes: RouteSnapshot = RouteSnapshot()) -> None:
         self.listener = ProxyListener(address, users)
         self.routes = routes.copy()
+        self.generation = self.routes.generation
         self.accepted = 0
         self.rejected = 0
 
     def replace_routes(self, routes: RouteSnapshot) -> None:
         """Atomically publish routes for future tunnels only."""
+        self.generation += 1
         self.routes = routes.copy()
+        self.routes.generation = self.generation
+
+    def route_generation(self) -> int:
+        """Generation used by newly accepted tunnels."""
+        return self.generation
 
     def next_route(self) -> Route:
         """Select a sticky route for one newly accepted tunnel."""
