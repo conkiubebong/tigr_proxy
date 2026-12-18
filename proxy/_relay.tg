@@ -1,0 +1,96 @@
+"""Allocation-bounded TCP relay for an already accepted client and target.
+
+The caller owns readiness polling. `pump` moves at most one bounded read and
+write per direction, preserving backpressure and half-close semantics; no
+listener, thread, DNS or policy routing is hidden here.
+"""
+
+from tigr_net import Conn, EV_READ, EV_WRITE, NET_E_WOULDBLOCK
+from tigr_net._buf import zeros
+
+RELAY_BUFFER: int = 65536
+
+class TcpRelay:
+    client: Conn
+    target: Conn
+    c2t: list[u8]
+    t2c: list[u8]
+    c2t_len: int
+    t2c_len: int
+    c2t_off: int
+    t2c_off: int
+    closed: bool
+
+    def __init__(self, client: Conn, target: Conn) -> None:
+        self.client = client
+        self.target = target
+        self.c2t = zeros(RELAY_BUFFER)
+        self.t2c = zeros(RELAY_BUFFER)
+        self.c2t_len = 0
+        self.t2c_len = 0
+        self.c2t_off = 0
+        self.t2c_off = 0
+        self.closed = False
+
+    def _compact(self, first: bool) -> None:
+        off: int = self.c2t_off if first else self.t2c_off
+        length: int = self.c2t_len if first else self.t2c_len
+        if off == 0:
+            return
+        remain: int = length - off
+        buf: list[u8] = self.c2t if first else self.t2c
+        i: int = 0
+        while i < remain:
+            buf[i] = buf[off + i]
+            i += 1
+        if first:
+            self.c2t_len = remain
+            self.c2t_off = 0
+        else:
+            self.t2c_len = remain
+            self.t2c_off = 0
+
+    def pump(self, client_events: int, target_events: int) -> bool:
+        if self.closed:
+            return False
+        self._compact(True)
+        self._compact(False)
+        if (client_events & EV_READ) != 0 and self.c2t_len < RELAY_BUFFER:
+            got: int = self.client.try_read(self.c2t, self.c2t_len, RELAY_BUFFER - self.c2t_len)
+            if got == 0:
+                self.target.shutdown_write()
+            elif got > 0:
+                self.c2t_len += got
+            elif got != -NET_E_WOULDBLOCK:
+                self.close()
+                return False
+        if (target_events & EV_WRITE) != 0 and self.c2t_len > self.c2t_off:
+            sent: int = self.target.try_write(self.c2t, self.c2t_off, self.c2t_len - self.c2t_off)
+            if sent > 0:
+                self.c2t_off += sent
+            elif sent == 0 or sent != -NET_E_WOULDBLOCK:
+                self.close()
+                return False
+        if (target_events & EV_READ) != 0 and self.t2c_len < RELAY_BUFFER:
+            got2: int = self.target.try_read(self.t2c, self.t2c_len, RELAY_BUFFER - self.t2c_len)
+            if got2 == 0:
+                self.client.shutdown_write()
+            elif got2 > 0:
+                self.t2c_len += got2
+            elif got2 != -NET_E_WOULDBLOCK:
+                self.close()
+                return False
+        if (client_events & EV_WRITE) != 0 and self.t2c_len > self.t2c_off:
+            sent2: int = self.client.try_write(self.t2c, self.t2c_off, self.t2c_len - self.t2c_off)
+            if sent2 > 0:
+                self.t2c_off += sent2
+            elif sent2 == 0 or sent2 != -NET_E_WOULDBLOCK:
+                self.close()
+                return False
+        return True
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self.client.close()
+            self.target.close()
