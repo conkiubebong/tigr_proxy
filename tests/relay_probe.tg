@@ -5,6 +5,9 @@ from tigr_net._buf import zeros
 def main() -> None:
     client: list[Conn] = unix_pair()
     target: list[Conn] = unix_pair()
+    if len(client) != 2 or len(target) != 2:
+        print("TCP-RELAY-SKIP socketpair unsupported")
+        return
     relay: TcpRelay = TcpRelay(client[0], target[0])
     client[1].write_text("hello")
     relay.pump(EV_READ | EV_WRITE, EV_READ | EV_WRITE)
