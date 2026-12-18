@@ -281,6 +281,9 @@ def test_route_snapshot_sticky_weighted() -> None:
     frozen: RouteSnapshot = snapshot.copy()
     snapshot.add(Route(30, "ppp2", 300, 1))
     assert len(frozen.routes) == 2 and len(snapshot.routes) == 3
+    selected: Route = frozen.choose()
+    selected.ifname = "mutated-outside"
+    assert frozen.routes[0].ifname == "ppp0" and selected.generation == frozen.generation
     print("PASS immutable weighted route snapshots")
 
 
