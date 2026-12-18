@@ -41,7 +41,7 @@
       "dependencies": {
         "tigr_http": "v0.4.0",
         "tigr_url": "v0.3.0",
-        "tigr_net": "v0.3.8"
+        "tigr_net": "v0.3.12"
       }
     }
   },
@@ -49,6 +49,7 @@
     "proxy"
   ],
   "verified_targets": [
-    "windows-x64"
+    "windows-x64",
+    "linux-x64"
   ]
 }
