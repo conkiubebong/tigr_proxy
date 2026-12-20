@@ -13,24 +13,17 @@ def rss_line() -> str:
 
 
 def main() -> int:
-    count: int = 256
-    if len(sys.argv) > 1:
-        count = int(sys.argv[len(sys.argv) - 1])
+    count: int = 10000
     if count < 1:
         count = 1
 
     relays: list[TcpRelay] = []
-    peers: list[Conn] = []
     print("RELAY-RSS-BEGIN count=" + str(count) + " " + rss_line())
     for i in range(count):
-        client: list[Conn] = unix_pair()
-        target: list[Conn] = unix_pair()
-        if len(client) != 2 or len(target) != 2:
-            print("RELAY-RSS-SKIP socketpair unsupported")
-            return 0
-        relays.append(TcpRelay(client[0], target[0]))
-        peers.append(client[1])
-        peers.append(target[1])
+        # Invalid fds are deliberate here: the idle allocation gate measures
+        # relay state without spending 20k kernel descriptors.  The separate
+        # probe below exercises real loopback sockets and wire behavior.
+        relays.append(TcpRelay(Conn(-1, -1), Conn(-1, -1)))
     assert len(relays) == count
     for relay in relays:
         assert len(relay.c2t) == 0 and len(relay.t2c) == 0
@@ -42,6 +35,11 @@ def main() -> int:
     # bounded buffer; the write event drains it to the target peer.
     probe_client: list[Conn] = unix_pair()
     probe_target: list[Conn] = unix_pair()
+    if len(probe_client) != 2 or len(probe_target) != 2:
+        for relay in relays:
+            relay.close()
+        print("RELAY-RSS-SKIP socketpair unsupported")
+        return 0
     probe: TcpRelay = TcpRelay(probe_client[0], probe_target[0])
     probe_client[1].write_text("hello-relay")
     assert probe.pump(EV_READ, 0)
@@ -51,6 +49,16 @@ def main() -> int:
     n: int = probe_target[1].try_read(got, 0, 11)
     assert n == 11 and got.decode_utf8() == "hello-relay"
 
+    # Reuse the warmed 4 KiB capacity repeatedly; it must not grow after the
+    # first round when each payload is drained before the next read.
+    warm: list[u8] = zeros(4)
+    for round in range(30):
+        probe_client[1].write_text("warm")
+        assert probe.pump(EV_READ, 0)
+        assert len(probe.c2t) == 4096
+        assert probe.pump(0, EV_WRITE)
+        assert probe_target[1].try_read(warm, 0, 4) == 4
+
     # Backpressure: do not read from target; relay remains bounded at 64 KiB.
     payload: str = ""
     for i in range(4096):
@@ -59,21 +67,22 @@ def main() -> int:
     assert probe.pump(EV_READ, 0)
     assert probe.c2t_len > 0 and probe.c2t_len <= 4096
     assert len(probe.c2t) <= 4096
-    assert probe.pump(0, EV_WRITE)
-    sink: list[u8] = zeros(4096)
-    assert probe_target[1].try_read(sink, 0, 4096) > 0
 
-    # Half-close propagates EOF to the opposite socket and close is idempotent.
+    # EOF must be held while queued bytes are pending.  The target peer should
+    # first see would-block, then the complete payload, then FIN.
     probe_client[1].shutdown_write()
     assert probe.pump(EV_READ, 0)
+    queued: list[u8] = zeros(4096)
+    assert probe_target[1].try_read(queued, 0, 4096) == -NET_E_WOULDBLOCK
+    assert probe.pump(0, EV_WRITE)
+    assert probe_target[1].try_read(queued, 0, 4096) == 4096
     eof: list[u8] = [0]
     assert probe_target[1].try_read(eof, 0, 1) == 0
+    # Half-close and close are idempotent after the drain.
     probe_target[1].close()
     probe.close()
     assert not probe.pump(0, 0)
 
-    for peer in peers:
-        peer.close()
     for relay in relays:
         relay.close()
     print("RELAY-RSS-END count=" + str(count) + " " + rss_line())

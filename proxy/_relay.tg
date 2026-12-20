@@ -20,6 +20,10 @@ class TcpRelay:
     c2t_off: int
     t2c_off: int
     closed: bool
+    c2t_eof: bool
+    t2c_eof: bool
+    c2t_fin: bool
+    t2c_fin: bool
 
     def __init__(self, client: Conn, target: Conn) -> None:
         self.client = client
@@ -35,6 +39,10 @@ class TcpRelay:
         self.c2t_off = 0
         self.t2c_off = 0
         self.closed = False
+        self.c2t_eof = False
+        self.t2c_eof = False
+        self.c2t_fin = False
+        self.t2c_fin = False
 
     def _ensure_capacity(self, first: bool) -> bool:
         buf: list[u8] = self.c2t if first else self.t2c
@@ -83,7 +91,9 @@ class TcpRelay:
         if (client_events & EV_READ) != 0 and self._ensure_capacity(True):
             got: int = self.client.try_read(self.c2t, self.c2t_len, len(self.c2t) - self.c2t_len)
             if got == 0:
-                self.target.shutdown_write()
+                # Record EOF, but drain queued c2t bytes before propagating
+                # FIN.  Shutting down here can truncate data for a slow target.
+                self.c2t_eof = True
             elif got > 0:
                 self.c2t_len += got
             elif got != -NET_E_WOULDBLOCK:
@@ -96,10 +106,13 @@ class TcpRelay:
             elif sent == 0 or sent != -NET_E_WOULDBLOCK:
                 self.close()
                 return False
+        if self.c2t_eof and not self.c2t_fin and self.c2t_len <= self.c2t_off:
+            self.target.shutdown_write()
+            self.c2t_fin = True
         if (target_events & EV_READ) != 0 and self._ensure_capacity(False):
             got2: int = self.target.try_read(self.t2c, self.t2c_len, len(self.t2c) - self.t2c_len)
             if got2 == 0:
-                self.client.shutdown_write()
+                self.t2c_eof = True
             elif got2 > 0:
                 self.t2c_len += got2
             elif got2 != -NET_E_WOULDBLOCK:
@@ -112,6 +125,9 @@ class TcpRelay:
             elif sent2 == 0 or sent2 != -NET_E_WOULDBLOCK:
                 self.close()
                 return False
+        if self.t2c_eof and not self.t2c_fin and self.t2c_len <= self.t2c_off:
+            self.client.shutdown_write()
+            self.t2c_fin = True
         return True
 
     def close(self) -> None:
