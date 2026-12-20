@@ -24,13 +24,38 @@ class TcpRelay:
     def __init__(self, client: Conn, target: Conn) -> None:
         self.client = client
         self.target = target
-        self.c2t = zeros(RELAY_BUFFER)
-        self.t2c = zeros(RELAY_BUFFER)
+        # Keep idle tunnels cheap.  A 64 KiB buffer in each direction would
+        # consume about 24 GiB before socket/runtime overhead at 200k idle
+        # tunnels.  Grow only when a readable event actually brings data in;
+        # the upper bound and backpressure behavior remain unchanged.
+        self.c2t = zeros(0)
+        self.t2c = zeros(0)
         self.c2t_len = 0
         self.t2c_len = 0
         self.c2t_off = 0
         self.t2c_off = 0
         self.closed = False
+
+    def _ensure_capacity(self, first: bool) -> bool:
+        buf: list[u8] = self.c2t if first else self.t2c
+        length: int = self.c2t_len if first else self.t2c_len
+        if len(buf) == 0:
+            buf = zeros(4096)
+        elif length >= len(buf) and len(buf) < RELAY_BUFFER:
+            next_size: int = len(buf) * 2
+            if next_size > RELAY_BUFFER:
+                next_size = RELAY_BUFFER
+            grown: list[u8] = zeros(next_size)
+            i: int = 0
+            while i < length:
+                grown[i] = buf[i]
+                i += 1
+            buf = grown
+        if first:
+            self.c2t = buf
+            return self.c2t_len < len(self.c2t)
+        self.t2c = buf
+        return self.t2c_len < len(self.t2c)
 
     def _compact(self, first: bool) -> None:
         off: int = self.c2t_off if first else self.t2c_off
@@ -55,8 +80,8 @@ class TcpRelay:
             return False
         self._compact(True)
         self._compact(False)
-        if (client_events & EV_READ) != 0 and self.c2t_len < RELAY_BUFFER:
-            got: int = self.client.try_read(self.c2t, self.c2t_len, RELAY_BUFFER - self.c2t_len)
+        if (client_events & EV_READ) != 0 and self._ensure_capacity(True):
+            got: int = self.client.try_read(self.c2t, self.c2t_len, len(self.c2t) - self.c2t_len)
             if got == 0:
                 self.target.shutdown_write()
             elif got > 0:
@@ -71,8 +96,8 @@ class TcpRelay:
             elif sent == 0 or sent != -NET_E_WOULDBLOCK:
                 self.close()
                 return False
-        if (target_events & EV_READ) != 0 and self.t2c_len < RELAY_BUFFER:
-            got2: int = self.target.try_read(self.t2c, self.t2c_len, RELAY_BUFFER - self.t2c_len)
+        if (target_events & EV_READ) != 0 and self._ensure_capacity(False):
+            got2: int = self.target.try_read(self.t2c, self.t2c_len, len(self.t2c) - self.t2c_len)
             if got2 == 0:
                 self.client.shutdown_write()
             elif got2 > 0:
