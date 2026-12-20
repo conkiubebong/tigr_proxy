@@ -15,9 +15,12 @@ class ProxyCore:
     rejected: int
     generation: int
 
-    def __init__(self, address: str, users: dict[str, str] = {}, routes: RouteSnapshot = RouteSnapshot()) -> None:
+    def __init__(self, address: str, users: dict[str, str] = {}, routes: RouteSnapshot = None) -> None:
         self.listener = ProxyListener(address, users)
-        self.routes = routes.copy()
+        if routes is None:
+            self.routes = RouteSnapshot()
+        else:
+            self.routes = routes.copy()
         self.generation = self.routes.generation
         self.accepted = 0
         self.rejected = 0

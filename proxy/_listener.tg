@@ -12,7 +12,11 @@ class ProxyListener:
         opts: SockOpts = SockOpts()
         opts.reuseaddr = 1
         self.listener = listen_opts(address, 4096, opts)
-        self.users = users
+        # Own a fresh map so a caller cannot mutate credentials after the
+        # listener is created, and avoid retaining the mutable default map.
+        self.users = {}
+        for name in users:
+            self.users[name] = users[name]
 
     def accept(self) -> Conn:
         return self.listener.try_accept()
