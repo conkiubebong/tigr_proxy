@@ -78,7 +78,16 @@ def main() -> int:
     assert probe_target[1].try_read(queued, 0, 4096) == 4096
     eof: list[u8] = [0]
     assert probe_target[1].try_read(eof, 0, 1) == 0
-    # Half-close and close are idempotent after the drain.
+    # The reverse stream stays live after the first FIN. The second drained
+    # FIN ends the relay, so callers can remove it from their poller.
+    probe_target[1].write_text("pong")
+    assert probe.pump(EV_READ, EV_READ)
+    assert probe.pump(EV_WRITE, 0)
+    assert probe_client[1].try_read(warm, 0, 4) == 4 and warm.decode_utf8() == "pong"
+    probe_target[1].shutdown_write()
+    assert not probe.pump(0, EV_READ)
+    assert probe_client[1].try_read(eof, 0, 1) == 0
+    probe_client[1].close()
     probe_target[1].close()
     probe.close()
     assert not probe.pump(0, 0)

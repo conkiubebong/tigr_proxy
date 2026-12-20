@@ -88,7 +88,7 @@ class TcpRelay:
             return False
         self._compact(True)
         self._compact(False)
-        if (client_events & EV_READ) != 0 and self._ensure_capacity(True):
+        if not self.c2t_eof and (client_events & EV_READ) != 0 and self._ensure_capacity(True):
             got: int = self.client.try_read(self.c2t, self.c2t_len, len(self.c2t) - self.c2t_len)
             if got == 0:
                 # Record EOF, but drain queued c2t bytes before propagating
@@ -109,7 +109,7 @@ class TcpRelay:
         if self.c2t_eof and not self.c2t_fin and self.c2t_len <= self.c2t_off:
             self.target.shutdown_write()
             self.c2t_fin = True
-        if (target_events & EV_READ) != 0 and self._ensure_capacity(False):
+        if not self.t2c_eof and (target_events & EV_READ) != 0 and self._ensure_capacity(False):
             got2: int = self.target.try_read(self.t2c, self.t2c_len, len(self.t2c) - self.t2c_len)
             if got2 == 0:
                 self.t2c_eof = True
@@ -128,6 +128,9 @@ class TcpRelay:
         if self.t2c_eof and not self.t2c_fin and self.t2c_len <= self.t2c_off:
             self.client.shutdown_write()
             self.t2c_fin = True
+        if self.c2t_fin and self.t2c_fin:
+            self.close()
+            return False
         return True
 
     def close(self) -> None:
