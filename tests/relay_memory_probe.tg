@@ -6,19 +6,13 @@ from tigr_net import Conn, EV_READ, EV_WRITE, NET_E_WOULDBLOCK, sleep_ms, unix_p
 from tigr_net._buf import zeros
 
 
-def rss_line() -> str:
-    # Linux host runners can pair this output with /proc/<pid>/status; keeping
-    # the fixture portable avoids making Windows runs fail on /proc.
-    return "VmRSS: measure externally"
-
-
 def main() -> int:
-    count: int = 10000
+    count: int = int(sys.argv[0]) if len(sys.argv) > 0 else 10000
     if count < 1:
-        count = 1
+        raise ValueError("relay count must be positive")
 
     relays: list[TcpRelay] = []
-    print("RELAY-RSS-BEGIN count=" + str(count) + " " + rss_line())
+    print("RELAY-RSS-BEGIN count=" + str(count))
     for i in range(count):
         # Invalid fds are deliberate here: the idle allocation gate measures
         # relay state without spending 20k kernel descriptors.  The separate
@@ -27,7 +21,7 @@ def main() -> int:
     assert len(relays) == count
     for relay in relays:
         assert len(relay.c2t) == 0 and len(relay.t2c) == 0
-    print("RELAY-RSS-IDLE count=" + str(count) + " " + rss_line())
+    print("RELAY-RSS-IDLE count=" + str(count))
     # Leave a measurable idle window for the host runner's /proc sampler.
     sleep_ms(3000)
 
@@ -94,7 +88,7 @@ def main() -> int:
 
     for relay in relays:
         relay.close()
-    print("RELAY-RSS-END count=" + str(count) + " " + rss_line())
+    print("RELAY-RSS-END count=" + str(count))
     print("RELAY-LAZY-BUFFER-BYTE-BACKPRESSURE-CLOSE-OK")
     return 0
 
