@@ -1,0 +1,64 @@
+"""The relay buffer grows under bulk data, keeps every byte, and returns to
+4 KiB when traffic turns small."""
+
+import sys
+from proxy import TcpRelay
+from tigr_net import Conn, EV_READ, EV_WRITE, Listener, dial, listen
+
+
+def pair(server: Listener) -> list[Conn]:
+    near: Conn = dial("127.0.0.1:" + str(server.addr().port), 3000)
+    far: Conn = server.accept()
+    assert near.err == 0 and far.err == 0
+    near.set_deadline(5000)
+    far.set_deadline(5000)
+    return [near, far]
+
+
+def main() -> int:
+    server: Listener = listen("127.0.0.1:0", 8)
+    assert server.err == 0
+    client: list[Conn] = pair(server)
+    target: list[Conn] = pair(server)
+    relay: TcpRelay = TcpRelay(client[1], target[0])
+    block: list[u8] = bytearray(65536)
+    for i in range(len(block)):
+        block[i] = u8(i % 251)
+    back: list[u8] = bytearray(65536)
+    largest: int = 0
+    for turn in range(8):
+        assert client[0].write(block, 0, len(block)) == len(block)
+        received: int = 0
+        rounds: int = 0
+        while received < len(block):
+            assert relay.pump(EV_READ | EV_WRITE, EV_WRITE)
+            largest = max(largest, len(relay.c2t))
+            got: int = target[1].try_read(back, received, len(block) - received)
+            if got > 0:
+                received += got
+            rounds += 1
+            assert rounds < 10000, "relay stalled"
+        for i in range(len(block)):
+            assert back[i] == block[i], "byte " + str(i) + " of turn " + str(turn)
+    assert largest == 65536, "buffer stayed at " + str(largest)
+    assert len(relay.t2c) == 0, "the quiet direction allocated a buffer"
+
+    # Two small messages: the first read lowers the wanted size, the second uses it.
+    small: list[u8] = bytearray(4)
+    for turn in range(2):
+        assert client[0].write(block, 0, 4) == 4
+        assert client[1].wait_readable(3000) == 1
+        assert relay.pump(EV_READ | EV_WRITE, EV_WRITE)
+        target[1].set_deadline(5000)
+        assert target[1].read_full(small, 0, 4) == 4
+    assert len(relay.c2t) == 4096, "buffer kept " + str(len(relay.c2t))
+
+    relay.close()
+    client[0].close()
+    target[1].close()
+    server.close()
+    print("RELAY-GROWTH-OK")
+    return 0
+
+
+sys.exit(main())

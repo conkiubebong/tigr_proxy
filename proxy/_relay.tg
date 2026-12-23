@@ -6,9 +6,10 @@ listener, thread, DNS or policy routing is hidden here.
 """
 
 from tigr_net import Conn, EV_READ, EV_WRITE, NET_E_WOULDBLOCK
-from tigr_net._buf import zeros
 
 RELAY_BUFFER: int = 65536
+# The size a direction starts with, and returns to when traffic turns small.
+RELAY_SMALL: int = 4096
 
 class TcpRelay:
     client: Conn
@@ -24,16 +25,20 @@ class TcpRelay:
     t2c_eof: bool
     c2t_fin: bool
     t2c_fin: bool
+    c2t_want: int
+    t2c_want: int
 
     def __init__(self, client: Conn, target: Conn) -> None:
         self.client = client
         self.target = target
         # Keep idle tunnels cheap.  A 64 KiB buffer in each direction would
         # consume about 24 GiB before socket/runtime overhead at 200k idle
-        # tunnels.  Grow only when a readable event actually brings data in;
-        # the upper bound and backpressure behavior remain unchanged.
-        self.c2t = zeros(0)
-        self.t2c = zeros(0)
+        # tunnels.  Allocate only when a readable event actually brings data in;
+        # a read that fills the buffer doubles it, up to RELAY_BUFFER.
+        self.c2t = bytearray(0)
+        self.t2c = bytearray(0)
+        self.c2t_want = RELAY_SMALL
+        self.t2c_want = RELAY_SMALL
         self.c2t_len = 0
         self.t2c_len = 0
         self.c2t_off = 0
@@ -47,23 +52,26 @@ class TcpRelay:
     def _ensure_capacity(self, first: bool) -> bool:
         buf: list[u8] = self.c2t if first else self.t2c
         length: int = self.c2t_len if first else self.t2c_len
-        if len(buf) == 0:
-            buf = zeros(4096)
-        elif length >= len(buf) and len(buf) < RELAY_BUFFER:
-            next_size: int = len(buf) * 2
-            if next_size > RELAY_BUFFER:
-                next_size = RELAY_BUFFER
-            grown: list[u8] = zeros(next_size)
-            i: int = 0
-            while i < length:
-                grown[i] = buf[i]
-                i += 1
-            buf = grown
-        if first:
-            self.c2t = buf
-            return self.c2t_len < len(self.c2t)
-        self.t2c = buf
-        return self.t2c_len < len(self.t2c)
+        want: int = self.c2t_want if first else self.t2c_want
+        # Never drop queued bytes when the wanted size shrank.
+        if len(buf) != want and length <= want:
+            sized: list[u8] = bytearray(want)
+            if length > 0:
+                sized.copy_from(buf, 0, 0, length)
+            if first:
+                self.c2t = sized
+            else:
+                self.t2c = sized
+            return length < want
+        return length < len(buf)
+
+    # Picks the next size from how much of the offered space a read used.
+    def _resize_after(self, got: int, offered: int, size: int, want: int) -> int:
+        if got == offered and size < RELAY_BUFFER:
+            return min(size * 2, RELAY_BUFFER)
+        if got < RELAY_SMALL // 4:
+            return RELAY_SMALL
+        return want
 
     def _compact(self, first: bool) -> None:
         off: int = self.c2t_off if first else self.t2c_off
@@ -71,11 +79,11 @@ class TcpRelay:
         if off == 0:
             return
         remain: int = length - off
-        buf: list[u8] = self.c2t if first else self.t2c
-        i: int = 0
-        while i < remain:
-            buf[i] = buf[off + i]
-            i += 1
+        if remain > 0:
+            if first:
+                self.c2t.copy_from(self.c2t, off, 0, remain)
+            else:
+                self.t2c.copy_from(self.t2c, off, 0, remain)
         if first:
             self.c2t_len = remain
             self.c2t_off = 0
@@ -95,6 +103,7 @@ class TcpRelay:
                 # FIN.  Shutting down here can truncate data for a slow target.
                 self.c2t_eof = True
             elif got > 0:
+                self.c2t_want = self._resize_after(got, len(self.c2t) - self.c2t_len, len(self.c2t), self.c2t_want)
                 self.c2t_len += got
             elif got != -NET_E_WOULDBLOCK:
                 self.close()
@@ -114,6 +123,7 @@ class TcpRelay:
             if got2 == 0:
                 self.t2c_eof = True
             elif got2 > 0:
+                self.t2c_want = self._resize_after(got2, len(self.t2c) - self.t2c_len, len(self.t2c), self.t2c_want)
                 self.t2c_len += got2
             elif got2 != -NET_E_WOULDBLOCK:
                 self.close()

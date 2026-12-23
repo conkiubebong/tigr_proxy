@@ -9,4 +9,6 @@ if ($HttpPath -eq '') { $HttpPath = Join-Path $parent 'tigr_http' }
 if ($NetPath -eq '') { $NetPath = Join-Path $parent 'tigr_net' }
 & $Daomai run --path . --path $UrlPath --path $HttpPath --path $NetPath tests/proxy_probe.tg
 if ($LASTEXITCODE -ne 0) { Write-Host 'FAILED proxy_probe'; exit 1 }
+& $Daomai run --path . --path $UrlPath --path $HttpPath --path $NetPath tests/relay_growth_probe.tg
+if ($LASTEXITCODE -ne 0) { Write-Host 'FAILED relay_growth_probe'; exit 1 }
 Write-Host 'all tigr_proxy tests passed'
