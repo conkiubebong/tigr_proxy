@@ -5,6 +5,7 @@ write per direction, preserving backpressure and half-close semantics; no
 listener, thread, DNS or policy routing is hidden here.
 """
 
+import mem
 from tigr_net import Conn, EV_READ, EV_WRITE, NET_E_WOULDBLOCK
 
 RELAY_BUFFER: int = 65536
@@ -14,8 +15,12 @@ RELAY_SMALL: int = 4096
 class TcpRelay:
     client: Conn
     target: Conn
-    c2t: list[u8]
-    t2c: list[u8]
+    # One mem.alloc block per direction (address 0 = none), owned by the relay
+    # and freed by close().
+    c2t_addr: int
+    t2c_addr: int
+    c2t_cap: int
+    t2c_cap: int
     c2t_len: int
     t2c_len: int
     c2t_off: int
@@ -35,8 +40,10 @@ class TcpRelay:
         # consume about 24 GiB before socket/runtime overhead at 200k idle
         # tunnels.  Allocate only when a readable event actually brings data in;
         # a read that fills the buffer doubles it, up to RELAY_BUFFER.
-        self.c2t = bytearray(0)
-        self.t2c = bytearray(0)
+        self.c2t_addr = 0
+        self.t2c_addr = 0
+        self.c2t_cap = 0
+        self.t2c_cap = 0
         self.c2t_want = RELAY_SMALL
         self.t2c_want = RELAY_SMALL
         self.c2t_len = 0
@@ -50,20 +57,25 @@ class TcpRelay:
         self.t2c_fin = False
 
     def _ensure_capacity(self, first: bool) -> bool:
-        buf: list[u8] = self.c2t if first else self.t2c
+        cap: int = self.c2t_cap if first else self.t2c_cap
         length: int = self.c2t_len if first else self.t2c_len
         want: int = self.c2t_want if first else self.t2c_want
         # Never drop queued bytes when the wanted size shrank.
-        if len(buf) != want and length <= want:
-            sized: list[u8] = bytearray(want)
-            if length > 0:
-                sized.copy_from(buf, 0, 0, length)
+        if cap != want and length <= want:
+            addr: int = self.c2t_addr if first else self.t2c_addr
+            sized: int = mem.alloc(want)
+            if addr != 0:
+                if length > 0:
+                    mem.copy(sized, addr, length)
+                mem.free(addr)
             if first:
-                self.c2t = sized
+                self.c2t_addr = sized
+                self.c2t_cap = want
             else:
-                self.t2c = sized
+                self.t2c_addr = sized
+                self.t2c_cap = want
             return length < want
-        return length < len(buf)
+        return length < cap
 
     # Picks the next size from how much of the offered space a read used.
     def _resize_after(self, got: int, offered: int, size: int, want: int) -> int:
@@ -81,9 +93,9 @@ class TcpRelay:
         remain: int = length - off
         if remain > 0:
             if first:
-                self.c2t.copy_from(self.c2t, off, 0, remain)
+                mem.copy(self.c2t_addr, self.c2t_addr + off, remain)
             else:
-                self.t2c.copy_from(self.t2c, off, 0, remain)
+                mem.copy(self.t2c_addr, self.t2c_addr + off, remain)
         if first:
             self.c2t_len = remain
             self.c2t_off = 0
@@ -97,19 +109,19 @@ class TcpRelay:
         self._compact(True)
         self._compact(False)
         if not self.c2t_eof and (client_events & EV_READ) != 0 and self._ensure_capacity(True):
-            got: int = self.client.try_read(self.c2t, self.c2t_len, len(self.c2t) - self.c2t_len)
+            got: int = self.client.try_read_raw(self.c2t_addr + self.c2t_len, self.c2t_cap - self.c2t_len)
             if got == 0:
                 # Record EOF, but drain queued c2t bytes before propagating
                 # FIN.  Shutting down here can truncate data for a slow target.
                 self.c2t_eof = True
             elif got > 0:
-                self.c2t_want = self._resize_after(got, len(self.c2t) - self.c2t_len, len(self.c2t), self.c2t_want)
+                self.c2t_want = self._resize_after(got, self.c2t_cap - self.c2t_len, self.c2t_cap, self.c2t_want)
                 self.c2t_len += got
             elif got != -NET_E_WOULDBLOCK:
                 self.close()
                 return False
         if (target_events & EV_WRITE) != 0 and self.c2t_len > self.c2t_off:
-            sent: int = self.target.try_write(self.c2t, self.c2t_off, self.c2t_len - self.c2t_off)
+            sent: int = self.target.try_write_raw(self.c2t_addr + self.c2t_off, self.c2t_len - self.c2t_off)
             if sent > 0:
                 self.c2t_off += sent
             elif sent == 0 or sent != -NET_E_WOULDBLOCK:
@@ -119,17 +131,17 @@ class TcpRelay:
             self.target.shutdown_write()
             self.c2t_fin = True
         if not self.t2c_eof and (target_events & EV_READ) != 0 and self._ensure_capacity(False):
-            got2: int = self.target.try_read(self.t2c, self.t2c_len, len(self.t2c) - self.t2c_len)
+            got2: int = self.target.try_read_raw(self.t2c_addr + self.t2c_len, self.t2c_cap - self.t2c_len)
             if got2 == 0:
                 self.t2c_eof = True
             elif got2 > 0:
-                self.t2c_want = self._resize_after(got2, len(self.t2c) - self.t2c_len, len(self.t2c), self.t2c_want)
+                self.t2c_want = self._resize_after(got2, self.t2c_cap - self.t2c_len, self.t2c_cap, self.t2c_want)
                 self.t2c_len += got2
             elif got2 != -NET_E_WOULDBLOCK:
                 self.close()
                 return False
         if (client_events & EV_WRITE) != 0 and self.t2c_len > self.t2c_off:
-            sent2: int = self.client.try_write(self.t2c, self.t2c_off, self.t2c_len - self.t2c_off)
+            sent2: int = self.client.try_write_raw(self.t2c_addr + self.t2c_off, self.t2c_len - self.t2c_off)
             if sent2 > 0:
                 self.t2c_off += sent2
             elif sent2 == 0 or sent2 != -NET_E_WOULDBLOCK:
@@ -144,7 +156,18 @@ class TcpRelay:
         return True
 
     def close(self) -> None:
+        """Close both connections and free the relay blocks. Call it for every relay
+        that pump() has not already ended: dropping a relay does not free them."""
         if not self.closed:
             self.closed = True
             self.client.close()
             self.target.close()
+            # pump() returns at once after close(), so nothing reads these again.
+            if self.c2t_addr != 0:
+                mem.free(self.c2t_addr)
+                self.c2t_addr = 0
+                self.c2t_cap = 0
+            if self.t2c_addr != 0:
+                mem.free(self.t2c_addr)
+                self.t2c_addr = 0
+                self.t2c_cap = 0

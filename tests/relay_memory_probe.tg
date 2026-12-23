@@ -20,7 +20,7 @@ def main() -> int:
         relays.append(TcpRelay(Conn(-1, -1), Conn(-1, -1)))
     assert len(relays) == count
     for relay in relays:
-        assert len(relay.c2t) == 0 and len(relay.t2c) == 0
+        assert relay.c2t_cap == 0 and relay.t2c_cap == 0
     print("RELAY-RSS-IDLE count=" + str(count))
     # Leave a measurable idle window for the host runner's /proc sampler.
     sleep_ms(3000)
@@ -37,7 +37,7 @@ def main() -> int:
     probe: TcpRelay = TcpRelay(probe_client[0], probe_target[0])
     probe_client[1].write_text("hello-relay")
     assert probe.pump(EV_READ, 0)
-    assert len(probe.c2t) == 4096 and probe.c2t_len == 11
+    assert probe.c2t_cap == 4096 and probe.c2t_len == 11
     assert probe.pump(0, EV_WRITE)
     got: list[u8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     n: int = probe_target[1].try_read(got, 0, 11)
@@ -49,7 +49,7 @@ def main() -> int:
     for round in range(30):
         probe_client[1].write_text("warm")
         assert probe.pump(EV_READ, 0)
-        assert len(probe.c2t) == 4096
+        assert probe.c2t_cap == 4096
         assert probe.pump(0, EV_WRITE)
         assert probe_target[1].try_read(warm, 0, 4) == 4
 
@@ -60,7 +60,7 @@ def main() -> int:
     probe_client[1].write_text(payload)
     assert probe.pump(EV_READ, 0)
     assert probe.c2t_len > 0 and probe.c2t_len <= 4096
-    assert len(probe.c2t) <= 4096
+    assert probe.c2t_cap <= 4096
 
     # EOF must be held while queued bytes are pending.  The target peer should
     # first see would-block, then the complete payload, then FIN.
@@ -85,6 +85,7 @@ def main() -> int:
     probe_target[1].close()
     probe.close()
     assert not probe.pump(0, 0)
+    assert probe.c2t_addr == 0 and probe.t2c_addr == 0, "blocks kept after close"
 
     for relay in relays:
         relay.close()

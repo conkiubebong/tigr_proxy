@@ -32,7 +32,7 @@ def main() -> int:
         rounds: int = 0
         while received < len(block):
             assert relay.pump(EV_READ | EV_WRITE, EV_WRITE)
-            largest = max(largest, len(relay.c2t))
+            largest = max(largest, relay.c2t_cap)
             got: int = target[1].try_read(back, received, len(block) - received)
             if got > 0:
                 received += got
@@ -41,7 +41,7 @@ def main() -> int:
         for i in range(len(block)):
             assert back[i] == block[i], "byte " + str(i) + " of turn " + str(turn)
     assert largest == 65536, "buffer stayed at " + str(largest)
-    assert len(relay.t2c) == 0, "the quiet direction allocated a buffer"
+    assert relay.t2c_cap == 0, "the quiet direction allocated a buffer"
 
     # Two small messages: the first read lowers the wanted size, the second uses it.
     small: list[u8] = bytearray(4)
@@ -51,11 +51,31 @@ def main() -> int:
         assert relay.pump(EV_READ | EV_WRITE, EV_WRITE)
         target[1].set_deadline(5000)
         assert target[1].read_full(small, 0, 4) == 4
-    assert len(relay.c2t) == 4096, "buffer kept " + str(len(relay.c2t))
+    assert relay.c2t_cap == 4096, "buffer kept " + str(relay.c2t_cap)
 
     relay.close()
+    assert relay.c2t_addr == 0 and relay.t2c_addr == 0, "blocks kept after close"
     client[0].close()
     target[1].close()
+
+    # close() in the middle of a transfer and a failing pump both free the block.
+    for failing in range(2):
+        a: list[Conn] = pair(server)
+        b: list[Conn] = pair(server)
+        cut: TcpRelay = TcpRelay(a[1], b[0])
+        assert a[0].write(block, 0, 4) == 4
+        assert a[1].wait_readable(3000) == 1
+        assert cut.pump(EV_READ, 0)
+        assert cut.c2t_addr != 0
+        if failing == 1:
+            b[0].close()
+            assert not cut.pump(0, EV_WRITE)
+        else:
+            cut.close()
+            cut.close()
+        assert cut.closed and cut.c2t_addr == 0 and cut.c2t_cap == 0
+        a[0].close()
+        b[1].close()
     server.close()
     print("RELAY-GROWTH-OK")
     return 0

@@ -14,3 +14,8 @@ this stable TCP API.
 values. The caller supplies readiness events; it uses bounded 64 KiB buffers,
 backpressure, and half-close propagation, and never creates hidden threads or
 listeners.
+
+Bytes are forwarded through `Conn.try_read_raw` / `try_write_raw` on one
+`mem.alloc` block per direction (4 KiB on first use, doubling to 64 KiB while
+reads fill it). `close()` frees the blocks; `pump()` calls it when the tunnel ends
+or fails, and a caller that abandons a relay must call it. Needs `tigr_net` v0.3.15.
