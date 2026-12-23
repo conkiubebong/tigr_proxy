@@ -1,0 +1,189 @@
+"""The two servers the probes talk to: an echo target, and a proxy built only
+from tigr_proxy (ProxyListener, Socks5Server, parse_connect_request, TcpRelay).
+"""
+
+from proxy import APPROVAL, DONE, FAILED, ProxyListener, Socks5Server, TcpRelay, connect_response, parse_connect_request
+from proxycheck.io import bytes_of, send
+from tigr_net import Conn, EV_READ, EV_WRITE, Epoller, Listener, NET_E_WOULDBLOCK, READABLE, dial, listen
+
+
+class Session:
+    def __init__(self, client: Conn):
+        self.client: Conn = client
+        # Kept here: closing a Conn drops its fd, and the poller needs it after.
+        self.client_fd: int = client.fd
+        self.target_fd: int = -1
+        self.target: Conn = Conn(-1, -1)
+        self.socks: bool = False
+        self.started: bool = False
+        self.head: list[int] = []
+        self.server: Socks5Server = Socks5Server({})
+        self.relay: TcpRelay = TcpRelay(Conn(-1, -1), Conn(-1, -1))
+        self.relaying: bool = False
+
+
+def open_relay(session: Session, host: str, port: int, early: list[int]) -> bool:
+    address: str = "[" + host + "]:" + str(port) if ":" in host else host + ":" + str(port)
+    target: Conn = dial(address, 3000)
+    if target.err != 0:
+        return False
+    session.target = target
+    session.target_fd = target.fd
+    return send(target, early)
+
+
+def start_relay(session: Session) -> None:
+    session.relay = TcpRelay(session.client, session.target)
+    session.relaying = True
+
+
+# Feeds handshake bytes; False drops the connection.
+def handshake(session: Session, data: list[int], users: dict[str, str]) -> bool:
+    if not session.started:
+        session.started = True
+        session.socks = data[0] == 5
+        if session.socks:
+            session.server = Socks5Server(users)
+    if session.socks:
+        session.server.receive(data)
+        if not send(session.client, session.server.take_output()):
+            return False
+        if session.server.state == APPROVAL:
+            if not open_relay(session, session.server.host, session.server.port, []):
+                session.server.reject(5)
+                send(session.client, session.server.take_output())
+                return False
+            session.server.accept("127.0.0.1", 0)
+            if not send(session.client, session.server.take_output()):
+                return False
+            if not send(session.target, session.server.leftover):
+                return False
+            start_relay(session)
+        return session.server.state != FAILED
+    session.head.extend(data)
+    request = parse_connect_request(session.head)
+    if not request.complete:
+        return len(session.head) < 16384
+    if not request.ok:
+        send(session.client, connect_response(400))
+        return False
+    if len(users) > 0 and (not request.has_credentials or users.get(request.username, "") != request.password):
+        send(session.client, connect_response(407, "", "Basic realm=\"tigr\""))
+        return False
+    if not open_relay(session, request.host, request.port, session.head[request.consumed:len(session.head)]):
+        send(session.client, connect_response(502))
+        return False
+    if not send(session.client, connect_response(200)):
+        return False
+    start_relay(session)
+    return True
+
+
+def pending(relay: TcpRelay) -> bool:
+    return not relay.closed and (relay.c2t_len > relay.c2t_off or relay.t2c_len > relay.t2c_off)
+
+
+def serve_proxy(address: str, users: dict[str, str]) -> int:
+    server: ProxyListener = ProxyListener(address, users)
+    if not server.is_ready():
+        print("listen failed: " + address)
+        return 1
+    poll: Epoller = Epoller()
+    poll.add(server.listener.fd, 0, READABLE)
+    sessions: dict[int, Session] = {}
+    waiting: dict[int, bool] = {}
+    buffer: list[u8] = bytes_of(" " * 4096)
+    next_id: int = 1
+    while True:
+        count: int = poll.wait(1 if len(waiting) > 0 else 1000)
+        ready: dict[int, list[int]] = {}
+        for index in range(max(0, count)):
+            token: int = poll.token(index)
+            if token == 0:
+                while True:
+                    client: Conn = server.accept()
+                    if client.err != 0:
+                        break
+                    client.set_deadline(5000)
+                    sessions[next_id] = Session(client)
+                    poll.add(client.fd, next_id * 2, READABLE)
+                    next_id += 1
+                continue
+            id: int = token // 2
+            if id not in ready:
+                ready[id] = [0, 0]
+            ready[id][token % 2] = poll.events(index)
+        for id in waiting:
+            if id not in ready:
+                ready[id] = [0, 0]
+        for id in ready:
+            if id not in sessions:
+                continue
+            session: Session = sessions[id]
+            alive: bool = True
+            if not session.relaying:
+                got: int = session.client.try_read(buffer, 0, len(buffer))
+                if got > 0:
+                    data: list[int] = []
+                    for offset in range(got):
+                        data.append(int(buffer[offset]))
+                    alive = handshake(session, data, users)
+                    if alive and session.relaying:
+                        poll.add(session.target.fd, id * 2 + 1, READABLE)
+                else:
+                    alive = got == -NET_E_WOULDBLOCK
+            else:
+                # Writes are attempted on every turn; only reads wait for events.
+                alive = session.relay.pump((ready[id][0] & EV_READ) | EV_WRITE, (ready[id][1] & EV_READ) | EV_WRITE)
+            if alive and session.relaying and pending(session.relay):
+                waiting[id] = True
+            elif id in waiting:
+                del waiting[id]
+            if not alive:
+                poll.remove(session.client_fd)
+                if session.relaying:
+                    poll.remove(session.target_fd)
+                    session.relay.close()
+                else:
+                    session.client.close()
+                    session.target.close()
+                del sessions[id]
+
+
+def serve_echo(address: str) -> int:
+    server: Listener = listen(address, 4096)
+    if server.err != 0:
+        print("listen failed: " + address)
+        return 1
+    poll: Epoller = Epoller()
+    poll.add(server.fd, 0, READABLE)
+    open: dict[int, Conn] = {}
+    buffer: list[u8] = bytes_of(" " * 65536)
+    next_id: int = 1
+    while True:
+        count: int = poll.wait(1000)
+        for index in range(max(0, count)):
+            token: int = poll.token(index)
+            if token == 0:
+                while True:
+                    client: Conn = server.try_accept()
+                    if client.err != 0:
+                        break
+                    client.set_deadline(30000)
+                    open[next_id] = client
+                    poll.add(client.fd, next_id, READABLE)
+                    next_id += 1
+                continue
+            if token not in open:
+                continue
+            conn: Conn = open[token]
+            got: int = conn.try_read(buffer, 0, len(buffer))
+            if got > 0:
+                conn.set_write_deadline(5000)
+                if conn.write(buffer, 0, got) == got:
+                    continue
+            elif got == -NET_E_WOULDBLOCK:
+                continue
+            poll.remove(conn.fd)
+            conn.close()
+            del open[token]

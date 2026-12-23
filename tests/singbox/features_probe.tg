@@ -1,0 +1,19 @@
+"""The feature list stays well formed: known states, no duplicates, a detail each."""
+
+import sys
+from proxycheck.features import router_features
+
+
+def main() -> int:
+    seen: dict[str, bool] = {}
+    for feature in router_features():
+        assert feature.state == "OK" or feature.state == "PARTIAL" or feature.state == "MISSING", feature.state
+        assert feature.need not in seen, "duplicate: " + feature.need
+        assert len(feature.detail) > 0, "no detail: " + feature.need
+        seen[feature.need] = True
+    assert len(seen) > 0
+    print("FEATURES-OK " + str(len(seen)))
+    return 0
+
+
+sys.exit(main())

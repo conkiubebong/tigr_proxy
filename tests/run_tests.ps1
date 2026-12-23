@@ -11,4 +11,7 @@ if ($NetPath -eq '') { $NetPath = Join-Path $parent 'tigr_net' }
 if ($LASTEXITCODE -ne 0) { Write-Host 'FAILED proxy_probe'; exit 1 }
 & $Daomai run --path . --path $UrlPath --path $HttpPath --path $NetPath tests/relay_growth_probe.tg
 if ($LASTEXITCODE -ne 0) { Write-Host 'FAILED relay_growth_probe'; exit 1 }
+# Offline part of tests/singbox; the comparison with sing-box is run by hand (tests/singbox/README.md).
+& $Daomai run --path tests/singbox tests/singbox/features_probe.tg
+if ($LASTEXITCODE -ne 0) { Write-Host 'FAILED features_probe'; exit 1 }
 Write-Host 'all tigr_proxy tests passed'

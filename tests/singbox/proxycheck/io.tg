@@ -1,0 +1,33 @@
+"""Blocking socket helpers for the probes."""
+
+from tigr_net import Conn, dial
+
+
+def bytes_of(text: str) -> list[u8]:
+    return text.encode_utf8z()[0:len(text.encode_utf8z()) - 1]
+
+
+def connect(address: str) -> Conn:
+    conn: Conn = dial(address, 3000)
+    if conn.err == 0:
+        conn.set_deadline(5000)
+    return conn
+
+
+def send(conn: Conn, data: list[int]) -> bool:
+    if len(data) == 0:
+        return True
+    raw: list[u8] = []
+    for value in data:
+        raw.append(u8(value))
+    return conn.write(raw, 0, len(raw)) == len(raw)
+
+
+# The bytes of one read, or an empty list at end of stream or on error.
+def receive(conn: Conn) -> list[int]:
+    buffer: list[u8] = bytes_of(" " * 4096)
+    count: int = conn.read(buffer, 0, len(buffer))
+    out: list[int] = []
+    for index in range(max(0, count)):
+        out.append(int(buffer[index]))
+    return out

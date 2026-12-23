@@ -1,0 +1,33 @@
+"""Is tigr_proxy enough to replace sing-box? Run through run.sh.
+
+  echo            the target server
+  serve           a proxy server built from tigr_proxy
+  probe ENGINE    interoperability, speed and the feature list
+"""
+
+import sys
+from proxycheck.features import print_features
+from proxycheck.probes import PASSWORD, USER, run_probes
+from proxycheck.serve import serve_echo, serve_proxy
+
+
+def main() -> int:
+    # linux-x64 argv has no program name.
+    args: list[str] = sys.argv
+    mode: str = args[0] if len(args) > 0 else ""
+    if mode == "echo":
+        return serve_echo("127.0.0.1:19000")
+    if mode == "serve":
+        users: dict[str, str] = {}
+        if len(args) > 1 and args[1] == "auth":
+            users[USER] = PASSWORD
+        return serve_proxy("127.0.0.1:19001" if len(users) > 0 else "127.0.0.1:19006", users)
+    if mode == "probe":
+        failed: int = run_probes(args[1] if len(args) > 1 else "engine")
+        print_features()
+        return 1 if failed != 0 else 0
+    print("usage: check echo | serve [auth] | probe ENGINE")
+    return 2
+
+
+sys.exit(main())

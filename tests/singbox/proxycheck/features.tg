@@ -1,0 +1,44 @@
+"""What the router's generated sing-box configuration asks of an engine, and
+what tigr_proxy offers for each. The list follows singbox_config in
+daomai-router-Tigr; update it when the generator changes.
+"""
+
+
+class Feature:
+    def __init__(self, state: str, need: str, detail: str):
+        # "OK", "PARTIAL" or "MISSING".
+        self.state: str = state
+        self.need: str = need
+        self.detail: str = detail
+
+
+def router_features() -> list[Feature]:
+    return [
+        Feature("OK", "SOCKS5 server with user and password (socks inbound)", "Socks5Server + ProxyListener"),
+        Feature("PARTIAL", "HTTP proxy server (http inbound)", "CONNECT only; plain GET/POST forwarding is absent"),
+        Feature("OK", "SOCKS5 upstream client with auth", "Socks5Client"),
+        Feature("OK", "HTTP CONNECT upstream client with auth", "HttpConnectClient"),
+        Feature("MISSING", "SOCKS4 upstream", "no SOCKS4 handshake"),
+        Feature("MISSING", "HTTPS upstream (TLS to the proxy)", "no TLS"),
+        Feature("PARTIAL", "UDP relay through SOCKS5", "ASSOCIATE handshake only; no datagram header codec or relay"),
+        Feature("MISSING", "Transparent TCP and UDP inbound (tproxy)", "no IP_TRANSPARENT listener or original destination"),
+        Feature("MISSING", "Sniff TLS SNI / HTTP Host and override the destination", "no sniffer"),
+        Feature("MISSING", "DNS inbound and hijack-dns", "no DNS server"),
+        Feature("MISSING", "DNS over HTTPS through the upstream", "no DoH client"),
+        Feature("MISSING", "Rules by inbound, source IP, domain suffix, network; reject", "RouteSnapshot only picks by weight"),
+        Feature("PARTIAL", "Direct outbound bound to an interface and fwmark", "Route carries ifname and mark; the caller must dial with them"),
+        Feature("MISSING", "Traffic statistics API (clash_api)", "no counters or HTTP API"),
+        Feature("OK", "Bounded TCP relay with backpressure and half close", "TcpRelay"),
+    ]
+
+
+def print_features() -> None:
+    features: list[Feature] = router_features()
+    totals: dict[str, int] = {"OK": 0, "PARTIAL": 0, "MISSING": 0}
+    print("== router needs against tigr_proxy")
+    for feature in features:
+        totals[feature.state] += 1
+        print(feature.state + " " * (8 - len(feature.state)) + feature.need + " -- " + feature.detail)
+    print("OK " + str(totals["OK"]) + ", PARTIAL " + str(totals["PARTIAL"]) + ", MISSING " + str(totals["MISSING"]))
+    if totals["MISSING"] + totals["PARTIAL"] > 0:
+        print("VERDICT: tigr_proxy cannot replace sing-box for the router yet.")

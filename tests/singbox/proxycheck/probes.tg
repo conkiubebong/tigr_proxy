@@ -1,0 +1,158 @@
+"""Interoperability and speed probes against a running engine.
+
+Ports are fixed by run.sh and engine.json:
+  19000 echo target          19001 tigr_proxy server (user alice)
+  19002 engine socks (auth)  19003 engine http (auth)
+  19004 engine socks -> SOCKS5 to the tigr_proxy server
+  19005 engine socks -> CONNECT to the tigr_proxy server
+"""
+
+from proxy import CMD_UDP_ASSOCIATE, DONE, WAITING, HttpConnectClient, Socks5Client
+from proxycheck.io import bytes_of, connect, receive, send
+from tigr_net import Conn, Epoller, Listener, READABLE, listen, now_ms
+
+
+ECHO_HOST: str = "127.0.0.1"
+ECHO_PORT: int = 19000
+USER: str = "alice"
+PASSWORD: str = "s3cret"
+
+
+def socks_open(proxy: str, host: str, port: int, user: str, password: str) -> Conn:
+    conn: Conn = connect(proxy)
+    if conn.err != 0:
+        return conn
+    client: Socks5Client = Socks5Client(host, port, user, password)
+    while client.state == WAITING:
+        if not send(conn, client.take_output()):
+            break
+        data: list[int] = receive(conn)
+        if len(data) == 0:
+            break
+        client.receive(data)
+    if client.state != DONE:
+        conn.close()
+        return Conn(-1, -1)
+    return conn
+
+
+def http_open(proxy: str, host: str, port: int, user: str, password: str) -> Conn:
+    conn: Conn = connect(proxy)
+    if conn.err != 0:
+        return conn
+    client: HttpConnectClient = HttpConnectClient(host, port, user, password)
+    while client.state == WAITING:
+        if not send(conn, client.take_output()):
+            break
+        data: list[int] = receive(conn)
+        if len(data) == 0:
+            break
+        client.receive(data)
+    if client.state != DONE:
+        conn.close()
+        return Conn(-1, -1)
+    return conn
+
+
+# Sends `rounds` blocks and reads each one back.
+def echoes(conn: Conn, size: int, rounds: int) -> bool:
+    block: list[u8] = bytes_of("x" * size)
+    back: list[u8] = bytes_of(" " * size)
+    for _ in range(rounds):
+        conn.set_deadline(5000)
+        if conn.write(block, 0, size) != size:
+            return False
+        if conn.read_full(back, 0, size) != size or back[size - 1] != block[size - 1]:
+            return False
+    return True
+
+
+def through(conn: Conn) -> bool:
+    if conn.err != 0:
+        return False
+    ok: bool = echoes(conn, 100, 1)
+    conn.close()
+    return ok
+
+
+# The engine sends the CONNECT bound port of a UDP relay; tigr_proxy can ask.
+def udp_associate(proxy: str) -> bool:
+    conn: Conn = connect(proxy)
+    if conn.err != 0:
+        return False
+    client: Socks5Client = Socks5Client("0.0.0.0", 0, USER, PASSWORD, CMD_UDP_ASSOCIATE)
+    while client.state == WAITING:
+        if not send(conn, client.take_output()):
+            break
+        data: list[int] = receive(conn)
+        if len(data) == 0:
+            break
+        client.receive(data)
+    ok: bool = client.state == DONE and client.bound_port > 0
+    conn.close()
+    return ok
+
+
+def megabytes_per_second(conn: Conn, megabytes: int) -> int:
+    if conn.err != 0:
+        return -1
+    started: int = now_ms()
+    ok: bool = echoes(conn, 65536, megabytes * 16)
+    elapsed: int = max(1, now_ms() - started)
+    conn.close()
+    return megabytes * 1000 // elapsed if ok else -1
+
+
+def tunnels_per_second(proxy: str, count: int) -> int:
+    started: int = now_ms()
+    for _ in range(count):
+        if not through(socks_open(proxy, ECHO_HOST, ECHO_PORT, USER, PASSWORD)):
+            return -1
+    return count * 1000 // max(1, now_ms() - started)
+
+
+# A socket closed while registered must not block the next socket with its fd.
+def poller_survives_close() -> bool:
+    server: Listener = listen("127.0.0.1:19007", 8)
+    first: Conn = connect("127.0.0.1:19007")
+    poll: Epoller = Epoller()
+    fd: int = first.fd
+    poll.add(fd, 1, READABLE)
+    first.close()
+    poll.remove(fd)
+    second: Conn = connect("127.0.0.1:19007")
+    ok: bool = second.fd == fd and poll.add(second.fd, 2, READABLE) == 0
+    second.close()
+    server.close()
+    poll.close()
+    return ok
+
+
+def report(label: str, passed: bool) -> int:
+    print(("PASS " if passed else "FAIL ") + label)
+    return 0 if passed else 1
+
+
+def run_probes(engine: str) -> int:
+    failed: int = 0
+    print("== interoperability with " + engine)
+    failed += report("tigr_proxy SOCKS5 client -> engine server", through(socks_open("127.0.0.1:19002", ECHO_HOST, ECHO_PORT, USER, PASSWORD)))
+    failed += report("engine server refuses a wrong password", not through(socks_open("127.0.0.1:19002", ECHO_HOST, ECHO_PORT, USER, "no")))
+    failed += report("SOCKS5 client with a domain name target", through(socks_open("127.0.0.1:19002", "localhost", ECHO_PORT, USER, PASSWORD)))
+    failed += report("tigr_proxy CONNECT client -> engine server", through(http_open("127.0.0.1:19003", ECHO_HOST, ECHO_PORT, USER, PASSWORD)))
+    failed += report("engine SOCKS5 outbound -> tigr_proxy server", through(socks_open("127.0.0.1:19004", ECHO_HOST, ECHO_PORT, "", "")))
+    failed += report("engine CONNECT outbound -> tigr_proxy server", through(socks_open("127.0.0.1:19005", ECHO_HOST, ECHO_PORT, "", "")))
+    failed += report("tigr_proxy server refuses a wrong password", not through(socks_open("127.0.0.1:19001", ECHO_HOST, ECHO_PORT, USER, "no")))
+    failed += report("UDP ASSOCIATE handshake only (no datagram codec)", udp_associate("127.0.0.1:19002"))
+
+    print("== library behaviour the server has to work around")
+    print(("PASS " if poller_survives_close() else "KNOWN ") + "tigr_net Epoller accepts a reused fd after close-then-remove")
+
+    print("== speed on loopback, one connection, echo round trip")
+    print("(this client is itself capped near the no-proxy figure; see README)")
+    print("throughput no proxy:         " + str(megabytes_per_second(connect("127.0.0.1:19000"), 64)) + " MB/s")
+    print("throughput engine relay:     " + str(megabytes_per_second(socks_open("127.0.0.1:19002", ECHO_HOST, ECHO_PORT, USER, PASSWORD), 64)) + " MB/s")
+    print("throughput tigr_proxy relay: " + str(megabytes_per_second(socks_open("127.0.0.1:19001", ECHO_HOST, ECHO_PORT, USER, PASSWORD), 64)) + " MB/s")
+    print("new tunnels engine:     " + str(tunnels_per_second("127.0.0.1:19002", 500)) + " /s")
+    print("new tunnels tigr_proxy: " + str(tunnels_per_second("127.0.0.1:19001", 500)) + " /s")
+    return failed

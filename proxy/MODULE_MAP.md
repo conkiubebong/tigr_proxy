@@ -25,4 +25,4 @@ Verified targets: windows-x64 (interpreter and native).
 
 - `proxy/__init__.tg`: public re-exports.
 - `proxy/docs/`: user documentation; [index](docs/README.md).
-- `tests/`: run `tests/run_tests.ps1`; goldens in `tests/data/`, their Go generators in `tests/tools/`, benchmark in `tests/benchmarks/`.
+- `tests/`: run `tests/run_tests.ps1`; goldens in `tests/data/`, their Go generators in `tests/tools/`, benchmark in `tests/benchmarks/`, sing-box comparison (run by hand) in `tests/singbox/`.

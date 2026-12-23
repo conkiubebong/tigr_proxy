@@ -1,0 +1,21 @@
+{
+  "log": { "level": "error" },
+  "inbounds": [
+    { "type": "socks", "tag": "socks", "listen": "127.0.0.1", "listen_port": 19002, "users": [ { "username": "alice", "password": "s3cret" } ] },
+    { "type": "http", "tag": "http", "listen": "127.0.0.1", "listen_port": 19003, "users": [ { "username": "alice", "password": "s3cret" } ] },
+    { "type": "socks", "tag": "via-socks", "listen": "127.0.0.1", "listen_port": 19004 },
+    { "type": "socks", "tag": "via-http", "listen": "127.0.0.1", "listen_port": 19005 }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" },
+    { "type": "socks", "tag": "tigr-socks", "server": "127.0.0.1", "server_port": 19006, "version": "5" },
+    { "type": "http", "tag": "tigr-http", "server": "127.0.0.1", "server_port": 19006 }
+  ],
+  "route": {
+    "rules": [
+      { "inbound": [ "via-socks" ], "outbound": "tigr-socks" },
+      { "inbound": [ "via-http" ], "outbound": "tigr-http" }
+    ],
+    "final": "direct"
+  }
+}
