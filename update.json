@@ -5,8 +5,14 @@
   "domain": "networking",
   "use_when": "Use it to build SOCKS5 or HTTP CONNECT TCP relays with stable per-tunnel egress selection; advanced UDP/TUN/TLS transports remain outside this API.",
   "keywords": ["proxy", "socks5", "socks", "http connect", "rfc 1928", "rfc 1929", "tunnel", "handshake"],
-  "latest": "v0.3.1",
+  "latest": "v0.3.2",
   "versions": {
+    "v0.3.2": {
+      "url": "https://github.com/conkiubebong/tigr_proxy/releases/download/v0.3.2/tigr_proxy-v0.3.2.zip",
+      "sha256": "6a2af37842a30a27c1257978962a65389f095da61beb81187f7ebf977ca350f8",
+      "date": "2026-12-23",
+      "dependencies": { "tigr_http": "v0.4.0", "tigr_url": "v0.3.0", "tigr_net": "v0.3.13" }
+    },
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-proxy/releases/download/v0.1.0/tigr-proxy-v0.1.0.zip",
       "sha256": "b6aac2cd1974488592af2757f0885802c6bf41378647b27c165f844585baa8d2",
